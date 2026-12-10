@@ -9,6 +9,11 @@
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#include <linux/minmax.h>
+#else
+#include <linux/kernel.h>
+#endif
 #include <linux/vmalloc.h>
 #include <linux/rwlock.h>
 #include <linux/sizes.h>
@@ -20,6 +25,17 @@
 #include "compat/kernel_compat.h" // Add check Huawei Device
 
 #define KSU_SUPPORT_ADD_TYPE
+
+/*
+ * Allocation flags for policydb mutation. Below 5.10 callers may hold
+ * policy_rwlock or run in atomic context, so keep GFP_ATOMIC. From 5.10
+ * a private copy is edited under policy_mutex in process context.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#define KSU_SEPOL_GFP GFP_KERNEL
+#else
+#define KSU_SEPOL_GFP GFP_ATOMIC
+#endif
 
 //////////////////////////////////////////////////////
 // Declaration
@@ -631,20 +647,20 @@ static bool add_filename_trans(struct policydb *db, const char *s,
 
     if (trans == NULL) {
         trans = (struct filename_trans_datum *)kcalloc(1, sizeof(*trans),
-                                                       GFP_ATOMIC);
+                                                       KSU_SEPOL_GFP);
         if (!trans) {
             pr_err("add_filename_trans: Failed to alloc datum\n");
             return false;
         }
 		struct filename_trans_key *new_key =
-			(struct filename_trans_key *)kzalloc(sizeof(*new_key), GFP_ATOMIC);
+			(struct filename_trans_key *)kzalloc(sizeof(*new_key), KSU_SEPOL_GFP);
         if (!new_key) {
             pr_err("add_filename_trans: Failed to alloc new_key\n");
             kfree(trans);
             return false;
         }
 		*new_key = key;
-		new_key->name = kstrdup(key.name, GFP_ATOMIC);
+		new_key->name = kstrdup(key.name, KSU_SEPOL_GFP);
         if (!new_key->name) {
             pr_err("add_filename_trans: Failed to alloc name\n");
             kfree(new_key);
@@ -720,10 +736,10 @@ static bool add_genfscon(struct policydb *db, const char *fs_name,
 
 // https://github.com/torvalds/linux/commit/590b9d576caec6b4c46bba49ed36223a399c3fc5#diff-cc9aa90e094e6e0f47bd7300db4f33cf4366b98b55d8753744f31eb69c691016R844-R845
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
-#define ksu_kvrealloc(p, new_size, _old_size) kvrealloc(p, new_size, GFP_ATOMIC)
+#define ksu_kvrealloc(p, new_size, _old_size) kvrealloc(p, new_size, KSU_SEPOL_GFP)
 #else
 #define ksu_kvrealloc(p, new_size, old_size)                                   \
-	ksu_compat_kvrealloc(p, old_size, new_size, GFP_ATOMIC)
+	ksu_compat_kvrealloc(p, old_size, new_size, KSU_SEPOL_GFP)
 #endif
 
 static bool add_type(struct policydb *db, const char *type_name, bool attr)
@@ -734,11 +750,10 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return true;
     }
 
-    u32 value = ++db->p_types.nprim;
-    type = (struct type_datum *)kzalloc(sizeof(struct type_datum), GFP_ATOMIC);
+    u32 value = db->p_types.nprim + 1;
+    type = (struct type_datum *)kzalloc(sizeof(struct type_datum), KSU_SEPOL_GFP);
     if (!type) {
         pr_err("add_type: alloc type_datum failed.\n");
-        db->p_types.nprim--;
         return false;
     }
 
@@ -746,226 +761,237 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
     type->value = value;
     type->attribute = attr;
 
-    char *key = kstrdup(type_name, GFP_ATOMIC);
+    char *key = kstrdup(type_name, KSU_SEPOL_GFP);
     if (!key) {
         pr_err("add_type: alloc key failed.\n");
         kfree(type);
-        db->p_types.nprim--;
-        return false;
-    }
-
-    if (symtab_insert(&db->p_types, key, type)) {
-        pr_err("add_type: insert symtab failed.\n");
-        kfree(key);
-        kfree(type);
-        db->p_types.nprim--;
         return false;
     }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
     struct ebitmap *new_type_attr_map_array =
         ksu_kvrealloc(db->type_attr_map_array, value * sizeof(struct ebitmap),
-                    (value - 1) * sizeof(struct ebitmap));
-
+                      (value - 1) * sizeof(struct ebitmap));
     if (!new_type_attr_map_array) {
         pr_err("add_type: alloc type_attr_map_array failed\n");
+        kfree(key);
+        kfree(type);
         return false;
     }
+    db->type_attr_map_array = new_type_attr_map_array;
 
     struct type_datum **new_type_val_to_struct =
         ksu_kvrealloc(db->type_val_to_struct,
-                    sizeof(*db->type_val_to_struct) * value,
-                    sizeof(*db->type_val_to_struct) * (value - 1));
-
+                      sizeof(*db->type_val_to_struct) * value,
+                      sizeof(*db->type_val_to_struct) * (value - 1));
     if (!new_type_val_to_struct) {
         pr_err("add_type: alloc type_val_to_struct failed\n");
+        kfree(key);
+        kfree(type);
         return false;
     }
+    db->type_val_to_struct = new_type_val_to_struct;
 
     char **new_val_to_name_types =
         ksu_kvrealloc(db->sym_val_to_name[SYM_TYPES], sizeof(char *) * value,
-                    sizeof(char *) * (value - 1));
+                      sizeof(char *) * (value - 1));
     if (!new_val_to_name_types) {
         pr_err("add_type: alloc val_to_name failed\n");
+        kfree(key);
+        kfree(type);
+        return false;
+    }
+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+
+    if (symtab_insert(&db->p_types, key, type)) {
+        pr_err("add_type: insert symtab failed.\n");
+        kfree(key);
+        kfree(type);
         return false;
     }
 
-    db->type_attr_map_array = new_type_attr_map_array;
+    db->p_types.nprim = value;
     ebitmap_init(&db->type_attr_map_array[value - 1]);
     ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1);
 
-    db->type_val_to_struct = new_type_val_to_struct;
     db->type_val_to_struct[value - 1] = type;
-
-    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
     db->sym_val_to_name[SYM_TYPES][value - 1] = key;
 
     int i;
     for (i = 0; i < db->p_roles.nprim; ++i) {
-        ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1,
-                1);
+        ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
     }
 
     return true;
 #elif defined(CONFIG_IS_HW_HISI)
-	/*
-   * Huawei use type_attr_map and type_val_to_struct.
-   * And use ebitmap not flex_array.
-   */
-	size_t new_size = sizeof(struct ebitmap) * db->p_types.nprim;
-	struct ebitmap *new_type_attr_map =
-		(krealloc(db->type_attr_map, new_size, GFP_ATOMIC));
+    /*
+     * Huawei use type_attr_map and type_val_to_struct.
+     * And use ebitmap not flex_array.
+     */
+    size_t new_size = sizeof(struct ebitmap) * value;
+    struct ebitmap *new_type_attr_map =
+        krealloc(db->type_attr_map, new_size, GFP_ATOMIC);
+    if (!new_type_attr_map) {
+        pr_err("add_type: alloc type_attr_map failed\n");
+        kfree(key);
+        kfree(type);
+        return false;
+    }
+    db->type_attr_map = new_type_attr_map;
 
-	struct type_datum **new_type_val_to_struct =
-		krealloc(db->type_val_to_struct,
-			 sizeof(*db->type_val_to_struct) * db->p_types.nprim,
-			 GFP_ATOMIC);
+    struct type_datum **new_type_val_to_struct =
+        krealloc(db->type_val_to_struct,
+                 sizeof(*db->type_val_to_struct) * value,
+                 GFP_ATOMIC);
+    if (!new_type_val_to_struct) {
+        pr_err("add_type: alloc type_val_to_struct failed\n");
+        kfree(key);
+        kfree(type);
+        return false;
+    }
+    db->type_val_to_struct = new_type_val_to_struct;
 
-	if (!new_type_attr_map) {
-		pr_err("add_type: alloc type_attr_map failed\n");
-		return false;
-	}
+    char **new_val_to_name_types =
+        krealloc(db->sym_val_to_name[SYM_TYPES],
+                 sizeof(char *) * value,
+                 GFP_ATOMIC);
+    if (!new_val_to_name_types) {
+        pr_err("add_type: alloc val_to_name failed\n");
+        kfree(key);
+        kfree(type);
+        return false;
+    }
+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
 
-	if (!new_type_val_to_struct) {
-		pr_err("add_type: alloc type_val_to_struct failed\n");
-		return false;
-	}
+    if (symtab_insert(&db->p_types, key, type)) {
+        pr_err("add_type: insert symtab failed.\n");
+        kfree(key);
+        kfree(type);
+        return false;
+    }
 
-	char **new_val_to_name_types =
-		krealloc(db->sym_val_to_name[SYM_TYPES],
-			 sizeof(char *) * db->symtab[SYM_TYPES].nprim,
-			 GFP_ATOMIC);
-	if (!new_val_to_name_types) {
-		pr_err("add_type: alloc val_to_name failed\n");
-		return false;
-	}
+    db->p_types.nprim = value;
+    ebitmap_init(&db->type_attr_map[value - 1], HISI_SELINUX_EBITMAP_RO);
+    ebitmap_set_bit(&db->type_attr_map[value - 1], value - 1, 1);
 
-	db->type_attr_map = new_type_attr_map;
-	ebitmap_init(&db->type_attr_map[value - 1], HISI_SELINUX_EBITMAP_RO);
-	ebitmap_set_bit(&db->type_attr_map[value - 1], value - 1, 1);
+    db->type_val_to_struct[value - 1] = type;
+    db->sym_val_to_name[SYM_TYPES][value - 1] = key;
 
-	db->type_val_to_struct = new_type_val_to_struct;
-	db->type_val_to_struct[value - 1] = type;
+    int i;
+    for (i = 0; i < db->p_roles.nprim; ++i) {
+        ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
+    }
 
-	db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
-	db->sym_val_to_name[SYM_TYPES][value - 1] = key;
-
-	int i;
-	for (i = 0; i < db->p_roles.nprim; ++i) {
-		ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1,
-				1);
-	}
-
-	return true;
+    return true;
 #else
-	// flex_array is not extensible, we need to create a new bigger one instead
-	struct flex_array *new_type_attr_map_array =
-		flex_array_alloc(sizeof(struct ebitmap), db->p_types.nprim,
-				 GFP_ATOMIC | __GFP_ZERO);
+    struct flex_array *new_type_attr_map_array =
+        flex_array_alloc(sizeof(struct ebitmap), value,
+                         KSU_SEPOL_GFP | __GFP_ZERO);
+    struct flex_array *new_type_val_to_struct =
+        flex_array_alloc(sizeof(struct type_datum *), value,
+                         KSU_SEPOL_GFP | __GFP_ZERO);
+    struct flex_array *new_val_to_name_types =
+        flex_array_alloc(sizeof(char *), value,
+                         KSU_SEPOL_GFP | __GFP_ZERO);
 
-	struct flex_array *new_type_val_to_struct =
-		flex_array_alloc(sizeof(struct type_datum *), db->p_types.nprim,
-				 GFP_ATOMIC | __GFP_ZERO);
+    if (!new_type_attr_map_array || !new_type_val_to_struct ||
+        !new_val_to_name_types) {
+        pr_err("add_type: alloc flex arrays failed\n");
+        goto fail_flex;
+    }
 
-	struct flex_array *new_val_to_name_types =
-		flex_array_alloc(sizeof(char *), db->symtab[SYM_TYPES].nprim,
-				 GFP_ATOMIC | __GFP_ZERO);
+    if (flex_array_prealloc(new_type_attr_map_array, 0, value,
+                            KSU_SEPOL_GFP | __GFP_ZERO) ||
+        flex_array_prealloc(new_type_val_to_struct, 0, value,
+                            KSU_SEPOL_GFP | __GFP_ZERO) ||
+        flex_array_prealloc(new_val_to_name_types, 0, value,
+                            KSU_SEPOL_GFP | __GFP_ZERO)) {
+        pr_err("add_type: prealloc flex arrays failed\n");
+        goto fail_flex;
+    }
 
-	if (!new_type_attr_map_array) {
-		pr_err("add_type: alloc type_attr_map_array failed\n");
-		return false;
-	}
+    if (symtab_insert(&db->p_types, key, type)) {
+        pr_err("add_type: insert symtab failed.\n");
+        goto fail_flex;
+    }
 
-	if (!new_type_val_to_struct) {
-		pr_err("add_type: alloc type_val_to_struct failed\n");
-		return false;
-	}
+    u32 j;
+    void *old_elem;
+    if (db->type_attr_map_array) {
+        u32 limit = min_t(u32, db->type_attr_map_array->total_nr_elements,
+                          value - 1);
+        for (j = 0; j < limit; j++) {
+            old_elem = flex_array_get(db->type_attr_map_array, j);
+            if (old_elem)
+                flex_array_put(new_type_attr_map_array, j, old_elem,
+                               KSU_SEPOL_GFP | __GFP_ZERO);
+        }
+    }
 
-	if (!new_val_to_name_types) {
-		pr_err("add_type: alloc val_to_name failed\n");
-		return false;
-	}
+    if (db->type_val_to_struct_array) {
+        u32 limit = min_t(u32, db->type_val_to_struct_array->total_nr_elements,
+                          value - 1);
+        for (j = 0; j < limit; j++) {
+            old_elem = flex_array_get_ptr(db->type_val_to_struct_array, j);
+            if (old_elem)
+                flex_array_put_ptr(new_type_val_to_struct, j, old_elem,
+                                   KSU_SEPOL_GFP | __GFP_ZERO);
+        }
+    }
 
-	// preallocate so we don't have to worry about the put ever failing
-	if (flex_array_prealloc(new_type_attr_map_array, 0, db->p_types.nprim,
-				GFP_ATOMIC | __GFP_ZERO)) {
-		pr_err("add_type: prealloc type_attr_map_array failed\n");
-		return false;
-	}
+    if (db->sym_val_to_name[SYM_TYPES]) {
+        u32 limit = min_t(u32, db->sym_val_to_name[SYM_TYPES]->total_nr_elements,
+                          value - 1);
+        for (j = 0; j < limit; j++) {
+            old_elem = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], j);
+            if (old_elem)
+                flex_array_put_ptr(new_val_to_name_types, j, old_elem,
+                                   KSU_SEPOL_GFP | __GFP_ZERO);
+        }
+    }
 
-	if (flex_array_prealloc(new_type_val_to_struct, 0, db->p_types.nprim,
-				GFP_ATOMIC | __GFP_ZERO)) {
-		pr_err("add_type: prealloc type_val_to_struct_array failed\n");
-		return false;
-	}
+    db->p_types.nprim = value;
 
-	if (flex_array_prealloc(new_val_to_name_types, 0,
-				db->symtab[SYM_TYPES].nprim,
-				GFP_ATOMIC | __GFP_ZERO)) {
-		pr_err("add_type: prealloc val_to_name_types failed\n");
-		return false;
-	}
+    struct flex_array *old_fa;
+    old_fa = db->type_attr_map_array;
+    db->type_attr_map_array = new_type_attr_map_array;
+    if (old_fa)
+        flex_array_free(old_fa);
 
-	int j;
-	void *old_elem;
-	// copy the old data or pointers to new flex arrays
-	for (j = 0; j < db->type_attr_map_array->total_nr_elements; j++) {
-		old_elem = flex_array_get(db->type_attr_map_array, j);
-		if (old_elem)
-			flex_array_put(new_type_attr_map_array, j, old_elem,
-				       GFP_ATOMIC | __GFP_ZERO);
-	}
+    ebitmap_init(flex_array_get(db->type_attr_map_array, value - 1));
+    ebitmap_set_bit(flex_array_get(db->type_attr_map_array, value - 1),
+                    value - 1, 1);
 
-	for (j = 0; j < db->type_val_to_struct_array->total_nr_elements; j++) {
-		old_elem = flex_array_get_ptr(db->type_val_to_struct_array, j);
-		if (old_elem)
-			flex_array_put_ptr(new_type_val_to_struct, j, old_elem,
-					   GFP_ATOMIC | __GFP_ZERO);
-	}
+    old_fa = db->type_val_to_struct_array;
+    db->type_val_to_struct_array = new_type_val_to_struct;
+    if (old_fa)
+        flex_array_free(old_fa);
+    flex_array_put_ptr(db->type_val_to_struct_array, value - 1, type,
+                       KSU_SEPOL_GFP | __GFP_ZERO);
 
-	for (j = 0; j < db->symtab[SYM_TYPES].nprim; j++) {
-		old_elem =
-			flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], j);
-		if (old_elem)
-			flex_array_put_ptr(new_val_to_name_types, j, old_elem,
-					   GFP_ATOMIC | __GFP_ZERO);
-	}
+    old_fa = db->sym_val_to_name[SYM_TYPES];
+    db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+    if (old_fa)
+        flex_array_free(old_fa);
+    flex_array_put_ptr(db->sym_val_to_name[SYM_TYPES], value - 1, key,
+                       KSU_SEPOL_GFP | __GFP_ZERO);
 
-	// store the pointer of old flex arrays first, when assigning new ones we
-	// should free it
-	struct flex_array *old_fa;
+    int i;
+    for (i = 0; i < db->p_roles.nprim; ++i) {
+        ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
+    }
+    return true;
 
-	old_fa = db->type_attr_map_array;
-	db->type_attr_map_array = new_type_attr_map_array;
-	if (old_fa) {
-		flex_array_free(old_fa);
-	}
-
-	ebitmap_init(flex_array_get(db->type_attr_map_array, value - 1));
-	ebitmap_set_bit(flex_array_get(db->type_attr_map_array, value - 1),
-			value - 1, 1);
-
-	old_fa = db->type_val_to_struct_array;
-	db->type_val_to_struct_array = new_type_val_to_struct;
-	if (old_fa) {
-		flex_array_free(old_fa);
-	}
-	flex_array_put_ptr(db->type_val_to_struct_array, value - 1, type,
-			   GFP_ATOMIC | __GFP_ZERO);
-
-	old_fa = db->sym_val_to_name[SYM_TYPES];
-	db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
-	if (old_fa) {
-		flex_array_free(old_fa);
-	}
-	flex_array_put_ptr(db->sym_val_to_name[SYM_TYPES], value - 1, key,
-			   GFP_ATOMIC | __GFP_ZERO);
-
-	int i;
-	for (i = 0; i < db->p_roles.nprim; ++i) {
-		ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
-	}
-	return true;
+fail_flex:
+    if (new_type_attr_map_array)
+        flex_array_free(new_type_attr_map_array);
+    if (new_type_val_to_struct)
+        flex_array_free(new_type_val_to_struct);
+    if (new_val_to_name_types)
+        flex_array_free(new_val_to_name_types);
+    kfree(key);
+    kfree(type);
+    return false;
 #endif
 }
 

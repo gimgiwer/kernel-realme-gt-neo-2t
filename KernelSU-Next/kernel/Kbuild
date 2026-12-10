@@ -134,7 +134,7 @@ $(info -- KernelSU-Next version: $(KSU_VERSION))
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 else
 # In-tree production release fallback
-KSU_VERSION_FALLBACK := 33605
+KSU_VERSION_FALLBACK := 33355
 $(info -- KernelSU-Next version: $(KSU_VERSION_FALLBACK))
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION_FALLBACK)
 endif

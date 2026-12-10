@@ -4,6 +4,7 @@
 #include <asm/current.h>
 #include <linux/compat.h>
 #include <linux/cred.h>
+#include <linux/user_namespace.h>
 #include <linux/dcache.h>
 #include <linux/err.h>
 #include <linux/file.h>
@@ -411,6 +412,10 @@ static bool is_init_rc(struct file *fp)
         return false;
     }
 
+    if (current_user_ns() != &init_user_ns || current_uid().val != 0) {
+        return false;
+    }
+
     if (!fp || !fp->f_path.dentry) {
         return false;
     }
@@ -419,11 +424,7 @@ static bool is_init_rc(struct file *fp)
         return false;
     }
 
-    const char *short_name = fp->f_path.dentry->d_name.name;
-    if (strcmp(short_name, "init.rc")) {
-        return false;
-    }
-
+    // Bind mounts retain the source dentry name, so match the mounted path.
     char path[256];
     char *dpath = d_path(&fp->f_path, path, sizeof(path));
 

@@ -60,16 +60,22 @@ static int seq_show(struct seq_file *m, void *v)
 		return ret;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	mnt = real_mount(file->f_path.mnt);
-	if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&
-			mnt && mnt->mnt_id >= DEFAULT_SUS_MNT_ID) {
-		rcu_read_lock();
-		for (; mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= DEFAULT_SUS_MNT_ID; mnt = READ_ONCE(mnt->mnt_parent)) { }
-		rcu_read_unlock();
+	{
+		int mnt_id = 0;
+
+		mnt = real_mount(file->f_path.mnt);
+		if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) &&
+				mnt && mnt->mnt_id >= DEFAULT_SUS_MNT_ID) {
+			rcu_read_lock();
+			for (; mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= DEFAULT_SUS_MNT_ID; mnt = READ_ONCE(mnt->mnt_parent)) { }
+			mnt_id = mnt ? mnt->mnt_id : 0;
+			rcu_read_unlock();
+		} else if (mnt) {
+			mnt_id = mnt->mnt_id;
+		}
+		seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
+				(long long)file->f_pos, f_flags, mnt_id);
 	}
-	seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
-			(long long)file->f_pos, f_flags,
-			mnt ? mnt->mnt_id : 0);
 #else
 	seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
 		   (long long)file->f_pos, f_flags,

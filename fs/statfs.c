@@ -75,23 +75,39 @@ int vfs_statfs(const struct path *path, struct kstatfs *buf)
 {
 	int error;
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	struct mount *mnt;
-	struct dentry *target_dentry = path->dentry;
-	struct vfsmount *target_mnt = path->mnt;
+	struct path target = *path;
+	bool pinned = false;
 
-	mnt = real_mount(path->mnt);
-	if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC) && mnt) {
+	if (likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)) {
+		unsigned seq;
+		int retries = 0;
+
 		rcu_read_lock();
-		for (; mnt && mnt->mnt_parent && mnt->mnt_parent != mnt && mnt->mnt_id >= DEFAULT_SUS_MNT_ID; mnt = READ_ONCE(mnt->mnt_parent)) {}
-		if (mnt) {
-			target_dentry = mnt->mnt.mnt_root;
-			target_mnt = &mnt->mnt;
-		}
+		do {
+			struct mount *mnt = real_mount(path->mnt);
+
+			seq = read_seqbegin(&mount_lock);
+			for (; mnt && mnt->mnt_parent && mnt->mnt_parent != mnt &&
+			       mnt->mnt_id >= DEFAULT_SUS_MNT_ID;
+			     mnt = READ_ONCE(mnt->mnt_parent)) {
+			}
+			if (!mnt || &mnt->mnt == path->mnt)
+				break;
+			/* Pin walked ancestor mount before leaving RCU so statfs cannot UAF. */
+			if (legitimize_mnt(&mnt->mnt, seq)) {
+				target.mnt = &mnt->mnt;
+				target.dentry = dget(mnt->mnt.mnt_root);
+				pinned = true;
+				break;
+			}
+		} while (++retries < 3);
 		rcu_read_unlock();
 	}
-	error = statfs_by_dentry(target_dentry, buf);
+	error = statfs_by_dentry(target.dentry, buf);
 	if (!error)
-		buf->f_flags = calculate_f_flags(target_mnt);
+		buf->f_flags = calculate_f_flags(target.mnt);
+	if (pinned)
+		path_put(&target);
 	return error;
 #else
 	error = statfs_by_dentry(path->dentry, buf);

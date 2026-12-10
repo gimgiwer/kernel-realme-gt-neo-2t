@@ -3416,13 +3416,14 @@ static int lookup_open(struct nameidata *nd, struct path *path,
 		if (unlikely(error == -ENOENT) && create_error)
 			error = create_error;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-		if (!IS_ERR(dentry) && dentry->d_inode && unlikely(dentry->d_inode->i_state & INODE_STATE_SUS_PATH) && likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)) {
-			if (create_error) {
-				dput(dentry);
-				return create_error;
-			}
-			dput(dentry);
-			return -ENOENT;
+		/* atomic_open() consumes dentry on every path; opened files go through may_open(). */
+		if (!error && !(file->f_mode & FMODE_OPENED) &&
+		    path->dentry && path->dentry->d_inode &&
+		    unlikely(path->dentry->d_inode->i_state & INODE_STATE_SUS_PATH) &&
+		    likely(current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC)) {
+			dput(path->dentry);
+			path->dentry = NULL;
+			return create_error ? create_error : -ENOENT;
 		}
 #endif
 		return error;

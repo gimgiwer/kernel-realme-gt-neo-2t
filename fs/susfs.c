@@ -81,17 +81,6 @@ static int susfs_add_sus_path_internal(unsigned long target_ino, const char *tar
 	int bkt;
 	bool update_hlist = false;
 
-	spin_lock(&susfs_spin_lock);
-	hash_for_each_safe(SUS_PATH_HLIST, bkt, tmp_node, tmp_entry, node) {
-		if (!strcmp(tmp_entry->target_pathname, target_pathname)) {
-			hash_del_rcu(&tmp_entry->node);
-			kfree_rcu(tmp_entry, rcu);
-			update_hlist = true;
-			break;
-		}
-	}
-	spin_unlock(&susfs_spin_lock);
-
 	new_entry = kmalloc(sizeof(struct st_susfs_sus_path_hlist), GFP_KERNEL);
 	if (!new_entry) {
 		SUSFS_LOGE("no enough memory\n");
@@ -105,11 +94,20 @@ static int susfs_add_sus_path_internal(unsigned long target_ino, const char *tar
 		kfree(new_entry);
 		return 1;
 	}
+
 	spin_lock(&susfs_spin_lock);
+	hash_for_each_safe(SUS_PATH_HLIST, bkt, tmp_node, tmp_entry, node) {
+		if (!strcmp(tmp_entry->target_pathname, target_pathname)) {
+			hash_del_rcu(&tmp_entry->node);
+			kfree_rcu(tmp_entry, rcu);
+			update_hlist = true;
+			break;
+		}
+	}
 	hash_add_rcu(SUS_PATH_HLIST, &new_entry->node, target_ino);
 	if (update_hlist) {
 		SUSFS_LOGI("target_ino: '%lu', target_pathname: '%s' is successfully updated to SUS_PATH_HLIST\n",
-				new_entry->target_ino, new_entry->target_pathname);	
+				new_entry->target_ino, new_entry->target_pathname);
 	} else {
 		SUSFS_LOGI("target_ino: '%lu', target_pathname: '%s' is successfully added to SUS_PATH_HLIST\n",
 				new_entry->target_ino, new_entry->target_pathname);
@@ -147,7 +145,6 @@ int susfs_sus_ino_for_filldir64(unsigned long ino) {
 
 /* sus_mount */
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-static LIST_HEAD(LH_SUS_MOUNT);
 static void susfs_update_sus_mount_inode(char *target_pathname) {
 	struct mount *mnt = NULL;
 	struct path p;
@@ -185,8 +182,6 @@ static void susfs_update_sus_mount_inode(char *target_pathname) {
 }
 
 int susfs_add_sus_mount(struct st_susfs_sus_mount* __user user_info) {
-	struct st_susfs_sus_mount_list *cursor = NULL, *temp = NULL;
-	struct st_susfs_sus_mount_list *new_list = NULL;
 	struct st_susfs_sus_mount info;
 
 	if (copy_from_user(&info, user_info, sizeof(info))) {
@@ -194,46 +189,7 @@ int susfs_add_sus_mount(struct st_susfs_sus_mount* __user user_info) {
 		return 1;
 	}
 	info.target_pathname[SUSFS_MAX_LEN_PATHNAME - 1] = '\0';
-
-#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
-#ifdef CONFIG_MIPS
-	info.target_dev = new_decode_dev(info.target_dev);
-#else
-	info.target_dev = huge_decode_dev(info.target_dev);
-#endif /* CONFIG_MIPS */
-#else
-	info.target_dev = old_decode_dev(info.target_dev);
-#endif /* defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64) */
-
-	spin_lock(&susfs_spin_lock);
-	list_for_each_entry_safe(cursor, temp, &LH_SUS_MOUNT, list) {
-		if (unlikely(!strcmp(cursor->info.target_pathname, info.target_pathname))) {
-			memcpy(&cursor->info, &info, sizeof(info));
-			spin_unlock(&susfs_spin_lock);
-			susfs_update_sus_mount_inode(info.target_pathname);
-			SUSFS_LOGI("target_pathname: '%s', target_dev: '%lu', is successfully updated to LH_SUS_MOUNT\n",
-						info.target_pathname, info.target_dev);
-			return 0;
-		}
-	}
-	spin_unlock(&susfs_spin_lock);
-
-	new_list = kmalloc(sizeof(struct st_susfs_sus_mount_list), GFP_KERNEL);
-	if (!new_list) {
-		SUSFS_LOGE("no enough memory\n");
-		return 1;
-	}
-
-	memcpy(&new_list->info, &info, sizeof(info));
-	new_list->info.target_pathname[SUSFS_MAX_LEN_PATHNAME - 1] = '\0';
-	susfs_update_sus_mount_inode(new_list->info.target_pathname);
-
-	INIT_LIST_HEAD(&new_list->list);
-	spin_lock(&susfs_spin_lock);
-	list_add_tail(&new_list->list, &LH_SUS_MOUNT);
-	SUSFS_LOGI("target_pathname: '%s', target_dev: '%lu', is successfully added to LH_SUS_MOUNT\n",
-				new_list->info.target_pathname, new_list->info.target_dev);
-	spin_unlock(&susfs_spin_lock);
+	susfs_update_sus_mount_inode(info.target_pathname);
 	return 0;
 }
 
@@ -364,17 +320,6 @@ int susfs_add_sus_kstat(struct st_susfs_sus_kstat* __user user_info) {
 		return 1;
 	}
 
-	spin_lock(&susfs_spin_lock);
-	hash_for_each_safe(SUS_KSTAT_HLIST, bkt, tmp_node, tmp_entry, node) {
-		if (!strcmp(tmp_entry->info.target_pathname, info.target_pathname)) {
-			hash_del_rcu(&tmp_entry->node);
-			kfree_rcu(tmp_entry, rcu);
-			update_hlist = true;
-			break;
-		}
-	}
-	spin_unlock(&susfs_spin_lock);
-
 	new_entry = kmalloc(sizeof(struct st_susfs_sus_kstat_hlist), GFP_KERNEL);
 	if (!new_entry) {
 		SUSFS_LOGE("no enough memory\n");
@@ -400,6 +345,14 @@ int susfs_add_sus_kstat(struct st_susfs_sus_kstat* __user user_info) {
 	}
 
 	spin_lock(&susfs_spin_lock);
+	hash_for_each_safe(SUS_KSTAT_HLIST, bkt, tmp_node, tmp_entry, node) {
+		if (!strcmp(tmp_entry->info.target_pathname, info.target_pathname)) {
+			hash_del_rcu(&tmp_entry->node);
+			kfree_rcu(tmp_entry, rcu);
+			update_hlist = true;
+			break;
+		}
+	}
 	hash_add_rcu(SUS_KSTAT_HLIST, &new_entry->node, info.target_ino);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 	if (update_hlist) {
@@ -762,51 +715,53 @@ void susfs_set_log(bool enabled) {
 
 /* spoof_cmdline_or_bootconfig */
 #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-static char *fake_cmdline_or_bootconfig = NULL;
+static char __rcu *fake_cmdline_or_bootconfig = NULL;
 int susfs_set_cmdline_or_bootconfig(char* __user user_fake_cmdline_or_bootconfig) {
 	int res;
-	char *tmp_buf;
+	size_t len;
+	char *new_buf, *old_buf;
 
-	tmp_buf = kzalloc(SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE, GFP_KERNEL);
-	if (!tmp_buf)
+	new_buf = kzalloc(SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE, GFP_KERNEL);
+	if (!new_buf)
 		return -ENOMEM;
 
-	res = strncpy_from_user(tmp_buf, user_fake_cmdline_or_bootconfig, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1);
+	res = strncpy_from_user(new_buf, user_fake_cmdline_or_bootconfig, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1);
 	if (res <= 0) {
-		kfree(tmp_buf);
+		kfree(new_buf);
 		SUSFS_LOGI("failed setting fake_cmdline_or_bootconfig\n");
 		return res;
 	}
-	tmp_buf[SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1] = '\0';
+	new_buf[SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1] = '\0';
+	len = strlen(new_buf);
 
+	/* Publish fully populated buffer before swapping pointer so readers never observe partial strings. */
 	spin_lock(&susfs_spin_lock);
-	if (!fake_cmdline_or_bootconfig) {
-		fake_cmdline_or_bootconfig = kmalloc(SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE, GFP_ATOMIC);
-		if (!fake_cmdline_or_bootconfig) {
-			spin_unlock(&susfs_spin_lock);
-			kfree(tmp_buf);
-			SUSFS_LOGE("no enough memory\n");
-			return -ENOMEM;
-		}
-	}
-	memcpy(fake_cmdline_or_bootconfig, tmp_buf, SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE);
-	fake_cmdline_or_bootconfig[SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE - 1] = '\0';
+	old_buf = rcu_dereference_protected(fake_cmdline_or_bootconfig, lockdep_is_held(&susfs_spin_lock));
+	rcu_assign_pointer(fake_cmdline_or_bootconfig, new_buf);
 	spin_unlock(&susfs_spin_lock);
-	kfree(tmp_buf);
+
+	synchronize_rcu();
+	kfree(old_buf);
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
-	SUSFS_LOGI("fake_cmdline_or_bootconfig is set, length of string: %lu\n", strlen(fake_cmdline_or_bootconfig));
+	SUSFS_LOGI("fake_cmdline_or_bootconfig is set, length of string: %zu\n", len);
 #else
-	SUSFS_LOGI("fake_cmdline_or_bootconfig is set, length of string: %u\n", strlen(fake_cmdline_or_bootconfig));
+	SUSFS_LOGI("fake_cmdline_or_bootconfig is set, length of string: %zu\n", len);
 #endif
 	return 0;
 }
 
 int susfs_spoof_cmdline_or_bootconfig(struct seq_file *m) {
-	if (fake_cmdline_or_bootconfig != NULL) {
-		seq_puts(m, fake_cmdline_or_bootconfig);
+	const char *buf;
+
+	rcu_read_lock();
+	buf = rcu_dereference(fake_cmdline_or_bootconfig);
+	if (buf) {
+		seq_puts(m, buf);
+		rcu_read_unlock();
 		return 0;
 	}
+	rcu_read_unlock();
 	return 1;
 }
 #endif
@@ -855,17 +810,6 @@ int susfs_add_open_redirect(struct st_susfs_open_redirect* __user user_info) {
 	info.target_pathname[SUSFS_MAX_LEN_PATHNAME - 1] = '\0';
 	info.redirected_pathname[SUSFS_MAX_LEN_PATHNAME - 1] = '\0';
 
-	spin_lock(&susfs_spin_lock);
-	hash_for_each_safe(OPEN_REDIRECT_HLIST, bkt, tmp_node, tmp_entry, node) {
-		if (!strcmp(tmp_entry->target_pathname, info.target_pathname)) {
-			hash_del_rcu(&tmp_entry->node);
-			kfree_rcu(tmp_entry, rcu);
-			update_hlist = true;
-			break;
-		}
-	}
-	spin_unlock(&susfs_spin_lock);
-
 	new_entry = kmalloc(sizeof(struct st_susfs_open_redirect_hlist), GFP_KERNEL);
 	if (!new_entry) {
 		SUSFS_LOGE("no enough memory\n");
@@ -884,6 +828,14 @@ int susfs_add_open_redirect(struct st_susfs_open_redirect* __user user_info) {
 	}
 
 	spin_lock(&susfs_spin_lock);
+	hash_for_each_safe(OPEN_REDIRECT_HLIST, bkt, tmp_node, tmp_entry, node) {
+		if (!strcmp(tmp_entry->target_pathname, info.target_pathname)) {
+			hash_del_rcu(&tmp_entry->node);
+			kfree_rcu(tmp_entry, rcu);
+			update_hlist = true;
+			break;
+		}
+	}
 	hash_add_rcu(OPEN_REDIRECT_HLIST, &new_entry->node, info.target_ino);
 	if (update_hlist) {
 		SUSFS_LOGI("target_ino: '%lu', target_pathname: '%s', redirected_pathname: '%s', is successfully updated to OPEN_REDIRECT_HLIST\n",
@@ -1416,8 +1368,11 @@ int susfs_handle_reboot(unsigned int cmd, void __user *arg) {
 				n = scnprintf(p, rem, "CONFIG_KSU_SUSFS_SUS_SU\n"); p += n; rem -= n;
 #endif
 				user_err = 0;
-				copy_to_user(arg, kbuf, 8192);
-				copy_to_user((char __user *)arg + 8192, &user_err, sizeof(int));
+				if (copy_to_user(arg, kbuf, 8192) ||
+				    copy_to_user((char __user *)arg + 8192, &user_err, sizeof(int))) {
+					kfree(kbuf);
+					return -EFAULT;
+				}
 				kfree(kbuf);
 				return 0;
 			}
@@ -1491,7 +1446,8 @@ int susfs_handle_reboot(unsigned int cmd, void __user *arg) {
 			} else {
 				err = 1;
 			}
-			copy_to_user((char __user*)arg + SUSFS_MAX_LEN_PATHNAME, &err, sizeof(err));
+			if (copy_to_user((char __user*)arg + SUSFS_MAX_LEN_PATHNAME, &err, sizeof(err)))
+				return -EFAULT;
 			return err ? -EINVAL : 0;
 		} else {
 			/* Non-GKI: unsigned long target_ino; char target_pathname[256]; */
@@ -1507,8 +1463,13 @@ int susfs_handle_reboot(unsigned int cmd, void __user *arg) {
 		return err ? -EINVAL : 0;
 	}
 	if (cmd == CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS) {
-		int err = 0;
-		copy_to_user((char __user*)arg + sizeof(bool), &err, sizeof(err));
+		struct st_susfs_hide_sus_mnts_for_non_su_procs {
+			bool enabled;
+			int err;
+		} out = { .err = 0 };
+		if (copy_to_user((char __user*)arg + offsetof(struct st_susfs_hide_sus_mnts_for_non_su_procs, err),
+				 &out.err, sizeof(out.err)))
+			return -EFAULT;
 		return 0;
 	}
 #endif
@@ -1548,17 +1509,20 @@ int susfs_handle_reboot(unsigned int cmd, void __user *arg) {
 
 #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
 	if (cmd == CMD_SUSFS_ENABLE_LOG) {
-		int err = 0;
-		bool enabled = false;
+		struct st_susfs_enable_log {
+			bool enabled;
+			int err;
+		} in_out = { .err = 0 };
 		if ((unsigned long)arg <= 1) {
 			susfs_set_log((bool)(unsigned long)arg);
 			return 0;
 		}
-		if (!copy_from_user(&enabled, arg, sizeof(bool))) {
-
-			susfs_set_log(enabled);
-			copy_to_user((char __user*)arg + sizeof(bool), &err, sizeof(err));
-		}
+		if (copy_from_user(&in_out.enabled, arg, sizeof(in_out.enabled)))
+			return -EFAULT;
+		susfs_set_log(in_out.enabled);
+		if (copy_to_user((char __user*)arg + offsetof(struct st_susfs_enable_log, err),
+				 &in_out.err, sizeof(in_out.err)))
+			return -EFAULT;
 		return 0;
 	}
 #endif

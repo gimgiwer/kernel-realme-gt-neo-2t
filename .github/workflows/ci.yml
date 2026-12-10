@@ -25,18 +25,19 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  changes:
+  detect-changes:
     name: Detect Changes
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       kernel: ${{ steps.filter.outputs.kernel }}
       companion: ${{ steps.filter.outputs.companion }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Paths Filter
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
           filters: |
@@ -70,77 +71,24 @@ jobs:
               - 'userspace/module/**'
               - '.github/workflows/ci.yml'
 
-  build-companion:
-    name: Package Companion Module
-    needs: changes
-    if: needs.changes.outputs.companion == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Source
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Validate Shell Script Syntax
-        run: |
-          echo "::group::Validating Shell Scripts"
-          bash -n userspace/module/service.sh
-          bash -n userspace/module/power_sync.sh
-          echo "Shell syntax verification passed!"
-          echo "::endgroup::"
-
-      - name: Package Companion Module
-        env:
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          mkdir -p out
-          STAGING_DIR="out/companion_staging"
-          rm -rf "$STAGING_DIR"
-          cp -r userspace/module "$STAGING_DIR"
-
-          if [ -n "$REF_NAME" ] && [[ "$REF_NAME" == v* ]]; then
-            MOD_VERSION="$REF_NAME"
-          else
-            MOD_VERSION=$(git describe --tags --always 2>/dev/null || echo "v2026.09.27")
-          fi
-          MOD_VERCODE=$(git log -1 --format="%ct" 2>/dev/null || date +%s)
-
-          echo "[+] Injecting dynamic module metadata:"
-          echo "    version: $MOD_VERSION"
-          echo "    versionCode: $MOD_VERCODE"
-
-          sed -i "s|^version=.*|version=${MOD_VERSION}|" "$STAGING_DIR/module.prop"
-          sed -i "s|^versionCode=.*|versionCode=${MOD_VERCODE}|" "$STAGING_DIR/module.prop"
-
-          (cd "$STAGING_DIR" && zip -r9 ../../out/rmx3357-neocore-companion.zip . -x "*.git*")
-          rm -rf "$STAGING_DIR"
-          sha256sum out/rmx3357-neocore-companion.zip
-
-      - name: Upload Companion Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: rmx3357-neocore-companion
-          path: out/rmx3357-neocore-companion.zip
-          retention-days: 14
-          if-no-files-found: error
-
   build-kernel:
     name: AArch64 Kernel Build
-    needs: changes
-    if: needs.changes.outputs.kernel == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: detect-changes
+    if: needs.detect-changes.outputs.kernel == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - name: Checkout Kernel Source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
 
       - name: Checkout Realme Vendor Source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: realme-kernel-opensource/realme_X7max_GTneo_GTneo2T-AndroidT-vendor-source
-          ref: master
+          ref: d345e9bed403a56e954104f08407605e82b2181e
           path: vendor_repo
           fetch-depth: 1
 
@@ -151,14 +99,6 @@ jobs:
           rm -rf vendor_repo
           ln -sfn "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/../kernel-4.19"
           ln -sfn "$GITHUB_WORKSPACE/drivers" "$GITHUB_WORKSPACE/../drivers"
-          PATCH_DIR="$GITHUB_WORKSPACE/scripts/build/patches"
-          if [ -d "$PATCH_DIR" ]; then
-            for patch in "$PATCH_DIR"/*.patch; do
-              [ -e "$patch" ] || continue
-              echo "Applying vendor patch: $(basename "$patch")"
-              patch -d ../vendor -p1 --forward --batch < "$patch"
-            done
-          fi
           ls -la ../vendor
           ls -ld ../kernel-4.19
           echo "::endgroup::"
@@ -167,11 +107,11 @@ jobs:
         run: |
           sudo apt-get update -y
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libssl-dev pahole zip wget curl ccache \
+            bc bison flex libssl-dev pahole zip wget curl ccache kmod \
             binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi libelf-dev
 
       - name: Restore Clang Toolchain Cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         id: clang-cache
         with:
           path: ~/.toolchains/clang-r416183b
@@ -183,10 +123,11 @@ jobs:
           echo "::group::Downloading AOSP Clang Toolchain"
           mkdir -p "$HOME/.toolchains/clang-r416183b"
           CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-12.0.0_r1/clang-r416183b.tar.gz"
+          EXPECTED_CLANG_COMMIT="1071abe72b8b1691ce6394bd2c9be35b96f3dd05"
 
           DOWNLOAD_SUCCESS=0
           if wget -q --timeout=40 --tries=3 "$CLANG_URL" -O /tmp/clang.tar.gz 2>/dev/null && [ -s /tmp/clang.tar.gz ]; then
-            if tar -tzf /tmp/clang.tar.gz bin/clang &>/dev/null; then
+            if tar -tzf /tmp/clang.tar.gz bin/clang >/dev/null 2>&1; then
               tar -xzf /tmp/clang.tar.gz -C "$HOME/.toolchains/clang-r416183b"
               rm -f /tmp/clang.tar.gz
               DOWNLOAD_SUCCESS=1
@@ -194,7 +135,7 @@ jobs:
           fi
 
           if [ "$DOWNLOAD_SUCCESS" -eq 0 ] && curl -fsSL --retry 3 --connect-timeout 40 "$CLANG_URL" -o /tmp/clang.tar.gz 2>/dev/null && [ -s /tmp/clang.tar.gz ]; then
-            if tar -tzf /tmp/clang.tar.gz bin/clang &>/dev/null; then
+            if tar -tzf /tmp/clang.tar.gz bin/clang >/dev/null 2>&1; then
               tar -xzf /tmp/clang.tar.gz -C "$HOME/.toolchains/clang-r416183b"
               rm -f /tmp/clang.tar.gz
               DOWNLOAD_SUCCESS=1
@@ -205,42 +146,67 @@ jobs:
             echo "[!] Tarball archive unavailable or throttled. Using AOSP Git sparse checkout fallback..."
             rm -f /tmp/clang.tar.gz
             git clone --depth 1 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 -b android-12.0.0_r1 /tmp/aosp-clang
+            ACTUAL_CLANG_COMMIT=$(git -C /tmp/aosp-clang rev-parse HEAD)
+            if [ "$ACTUAL_CLANG_COMMIT" != "$EXPECTED_CLANG_COMMIT" ]; then
+              echo "::error::AOSP Clang tag commit mismatch: got $ACTUAL_CLANG_COMMIT, expected $EXPECTED_CLANG_COMMIT"
+              rm -rf /tmp/aosp-clang
+              exit 1
+            fi
             (cd /tmp/aosp-clang && git sparse-checkout set clang-r416183b)
             mv /tmp/aosp-clang/clang-r416183b/* "$HOME/.toolchains/clang-r416183b/"
             rm -rf /tmp/aosp-clang
           fi
-
-          "$HOME/.toolchains/clang-r416183b/bin/clang" --version
           echo "::endgroup::"
 
+      - name: Verify Clang Toolchain Binary Digests
+        run: |
+          EXPECTED_CLANG_BIN_SHA256="b2ce016755bddbab76549895bca07b1dc8d14a3e315b8b3567097fef04eadae1"
+          EXPECTED_LLD_BIN_SHA256="51dc9705420c136f583478ac08a3258cd970710296928b3bf24dc3ee2e6208e3"
+          if [ "${#EXPECTED_CLANG_BIN_SHA256}" -ne 64 ] || [ "${#EXPECTED_LLD_BIN_SHA256}" -ne 64 ]; then
+            echo "::error::Pinned SHA-256 digest length invalid"
+            exit 1
+          fi
+          if ! (
+            cd "$HOME/.toolchains/clang-r416183b"
+            printf '%s  %s\n%s  %s\n' \
+              "$EXPECTED_CLANG_BIN_SHA256" "bin/clang" \
+              "$EXPECTED_LLD_BIN_SHA256" "bin/ld.lld" | sha256sum -c -
+          ); then
+            echo "::error::Clang/lld binary SHA-256 verification failed"
+            rm -rf "$HOME/.toolchains/clang-r416183b"
+            exit 1
+          fi
+          "$HOME/.toolchains/clang-r416183b/bin/clang" --version
+
       - name: Setup Ccache Cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ccache
-          key: ccache-kernel-${{ runner.os }}-${{ hashFiles('arch/arm64/configs/**', 'Makefile') }}-${{ github.sha }}
+          key: ccache-kernel-${{ runner.os }}-${{ hashFiles('arch/arm64/configs/**', 'Makefile') }}
           restore-keys: |
-            ccache-kernel-${{ runner.os }}-${{ hashFiles('arch/arm64/configs/**', 'Makefile') }}-
             ccache-kernel-${{ runner.os }}-
 
       - name: Configure Ccache
+        env:
+          CLEAN_BUILD: ${{ inputs.clean_build }}
         run: |
           mkdir -p "$HOME/.cache/ccache"
           ccache -M 5G
           ccache -z
-          if [ "${{ github.event.inputs.clean_build }}" = "true" ]; then
+          if [ "${CLEAN_BUILD:-false}" = "true" ]; then
             echo "[*] Clean build requested, clearing ccache..."
             ccache -C
           fi
 
       - name: Build Kernel
         env:
-          CLANG_PATH: /home/runner/.toolchains/clang-r416183b/bin
           OUT_DIR: ${{ github.workspace }}/out
-          CCACHE_DIR: /home/runner/.cache/ccache
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_COMPILERCHECK: content
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,locale
         run: |
+          export CLANG_PATH="$HOME/.toolchains/clang-r416183b/bin"
+          export CCACHE_DIR="$HOME/.cache/ccache"
           chmod +x tools/build_kernel.sh scripts/build/build_kernel.sh scripts/build/magiskboot
           ./tools/build_kernel.sh
 
@@ -249,13 +215,127 @@ jobs:
           ccache -s
 
       - name: Upload Kernel Release Package
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rmx3357-neocore
           path: |
             out/boot-rmx3357-neocore.img
+            out/boot-rmx3357-neocore-permissive.img
             out/boot-rmx3357-stock-500.img
             out/Image.gz
+            out/rmx3357-neocore-modules.tar.gz
+            out/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  build-companion:
+    name: Package Companion Module
+    needs: [detect-changes, build-kernel]
+    if: |
+      !cancelled() &&
+      needs.build-kernel.result != 'failure' &&
+      (needs.detect-changes.outputs.companion == 'true' ||
+       needs.detect-changes.outputs.kernel == 'true' ||
+       startsWith(github.ref, 'refs/tags/v') ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate Shell Script Syntax
+        run: |
+          echo "::group::Validating Shell Scripts"
+          SCRIPTS=(
+            userspace/module/service.sh
+            userspace/module/power_sync.sh
+            userspace/module/system/bin/neocore-modprobe
+            userspace/module/META-INF/com/google/android/update-binary
+          )
+          for s in "${SCRIPTS[@]}"; do
+            bash -n "$s"
+          done
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh -e SC2034 "${SCRIPTS[@]}"
+          fi
+          echo "Shell syntax verification passed!"
+          echo "::endgroup::"
+
+      - name: Download Built Kernel Modules
+        if: needs.build-kernel.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rmx3357-neocore
+          path: out/modules_dl
+
+      - name: Fetch Latest Release Modules Fallback
+        if: needs.build-kernel.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out/modules_dl
+          if ! gh release view --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'rmx3357-neocore-modules.tar.gz'; then
+            echo "[!] No published modules tarball available; packaging scripts-only companion zip."
+            exit 0
+          fi
+          gh release download --pattern "rmx3357-neocore-modules.tar.gz" --pattern "SHA256SUMS.txt" --dir out/modules_dl
+          if [ ! -f out/modules_dl/SHA256SUMS.txt ]; then
+            echo "::error::SHA256SUMS.txt missing from latest release; refusing unverified modules tarball"
+            exit 1
+          fi
+          (cd out/modules_dl && grep '  rmx3357-neocore-modules.tar.gz$' SHA256SUMS.txt | sha256sum -c -)
+
+      - name: Package Companion Module
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          mkdir -p out
+          STAGING_DIR="out/companion_staging"
+          rm -rf "$STAGING_DIR"
+          cp -r userspace/module "$STAGING_DIR"
+          chmod 0755 \
+            "$STAGING_DIR/service.sh" \
+            "$STAGING_DIR/power_sync.sh" \
+            "$STAGING_DIR/system/bin/neocore-modprobe" \
+            "$STAGING_DIR/META-INF/com/google/android/update-binary"
+
+          if [ -f out/modules_dl/rmx3357-neocore-modules.tar.gz ]; then
+            mkdir -p "$STAGING_DIR/modules"
+            tar -xzf out/modules_dl/rmx3357-neocore-modules.tar.gz -C "$STAGING_DIR/modules"
+            echo "[+] Bundled kernel modules into companion zip."
+          fi
+
+          if [ -n "$REF_NAME" ] && [[ "$REF_NAME" =~ ^v([0-9]{4})\.([0-9]{2})\.([0-9]{2}) ]]; then
+            MOD_VERSION="$REF_NAME"
+            MOD_VERCODE="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+          else
+            if [ -n "$REF_NAME" ] && [[ "$REF_NAME" == v* ]]; then
+              MOD_VERSION="$REF_NAME"
+            else
+              MOD_VERSION=$(git describe --tags --always 2>/dev/null || grep -m1 '^version=' userspace/module/module.prop | cut -d= -f2)
+            fi
+            MOD_VERCODE=$(git log -1 --format="%cd" --date=format:"%Y%m%d" 2>/dev/null || date -u +%Y%m%d)
+          fi
+
+          echo "[+] Injecting dynamic module metadata:"
+          echo "    version: $MOD_VERSION"
+          echo "    versionCode: $MOD_VERCODE"
+
+          sed -i "s|^version=.*|version=${MOD_VERSION}|" "$STAGING_DIR/module.prop"
+          sed -i "s|^versionCode=.*|versionCode=${MOD_VERCODE}|" "$STAGING_DIR/module.prop"
+
+          (cd "$STAGING_DIR" && zip -r9 ../../out/rmx3357-neocore-companion.zip . -x "*.git*")
+          rm -rf "$STAGING_DIR" out/modules_dl
+          sha256sum out/rmx3357-neocore-companion.zip
+
+      - name: Upload Companion Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rmx3357-neocore-companion
+          path: out/rmx3357-neocore-companion.zip
           retention-days: 14
           if-no-files-found: error
 
@@ -264,28 +344,36 @@ jobs:
     needs: [build-kernel, build-companion]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Checkout Source for Release Notes
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
       - name: Download Kernel Artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: rmx3357-neocore
           path: release_assets
 
       - name: Download Companion Artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: rmx3357-neocore-companion
           path: release_assets
 
+      - name: Generate Release Checksums
+        run: |
+          cd release_assets
+          sha256sum \
+            boot-rmx3357-neocore.img \
+            boot-rmx3357-neocore-permissive.img \
+            boot-rmx3357-stock-500.img \
+            rmx3357-neocore-companion.zip \
+            rmx3357-neocore-modules.tar.gz \
+            Image.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create Unified GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
@@ -294,6 +382,9 @@ jobs:
           generate_release_notes: false
           files: |
             release_assets/boot-rmx3357-neocore.img
+            release_assets/boot-rmx3357-neocore-permissive.img
             release_assets/boot-rmx3357-stock-500.img
             release_assets/rmx3357-neocore-companion.zip
+            release_assets/rmx3357-neocore-modules.tar.gz
             release_assets/Image.gz
+            release_assets/SHA256SUMS.txt

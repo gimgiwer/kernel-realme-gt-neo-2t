@@ -17,10 +17,12 @@ fi
 
 echo "=== Kernel Source Root: $SRC_ROOT ==="
 
-# Tool paths and options
+# Tool paths and pinned SHA-256 digests
 BUILD_TOOLS_DIR="$SRC_ROOT/scripts/build"
 MAGISKBOOT="${MAGISKBOOT:-$BUILD_TOOLS_DIR/magiskboot}"
 BOOT_TEMPLATE="${BOOT_TEMPLATE:-$BUILD_TOOLS_DIR/boot-rmx3357-stock-500.img}"
+EXPECTED_BOOT_SHA256="07812d9d9498bc076562f864595dc4b6e3f5a2561aece1c97c951bce3b77bcd3"
+EXPECTED_MAGISKBOOT_SHA256="1ef29846a363db25d3f277de5619e01878241ff3d9bf760bddda994419198dcc"
 
 OUT_DIR="${OUT_DIR:-$SRC_ROOT/out}"
 ARCH="${ARCH:-arm64}"
@@ -28,12 +30,36 @@ CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32:-arm-linux-gnueabi-}"
 CLANG_TRIPLE="${CLANG_TRIPLE:-aarch64-linux-gnu-}"
 
+verify_sha256() {
+    local file="$1"
+    local expected="$2"
+    local actual
+    if [ ! -f "$file" ]; then
+        echo "::error::Required file not found: $file"
+        exit 1
+    fi
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+    if [ "$actual" != "$expected" ]; then
+        echo "::error::SHA-256 mismatch for $file (got $actual, expected $expected)"
+        exit 1
+    fi
+    echo "[+] Verified SHA-256 for $(basename "$file"): $actual"
+}
+
+verify_sha256 "$BOOT_TEMPLATE" "$EXPECTED_BOOT_SHA256"
+verify_sha256 "$MAGISKBOOT" "$EXPECTED_MAGISKBOOT_SHA256"
+
+if [ ! -x "$MAGISKBOOT" ]; then
+    chmod +x "$MAGISKBOOT" 2>/dev/null || true
+fi
+if [ ! -x "$MAGISKBOOT" ]; then
+    echo "::error::magiskboot not executable: $MAGISKBOOT"
+    exit 1
+fi
+
 # Setup toolchain PATH if CLANG_PATH provided
 if [ -n "${CLANG_PATH:-}" ]; then
     export PATH="$CLANG_PATH:$PATH"
-fi
-
-if [ -n "${CLANG_PATH:-}" ]; then
     CLANG_CC="$CLANG_PATH/clang"
     LD_LLD="$CLANG_PATH/ld.lld"
     LLVM_AR="$CLANG_PATH/llvm-ar"
@@ -84,6 +110,30 @@ MAKE_VARS=(
     STRIP="$LLVM_STRIP"
 )
 
+# Mask removed ENGINE_* OpenSSL 3.5+ symbols when compiling host scripts/extract-cert and sign-file
+if [ -r /usr/include/openssl/engine.h ] && grep -q "OPENSSL_ENGINE_STUBS" /usr/include/openssl/engine.h 2>/dev/null; then
+    MAKE_VARS+=(HOSTCFLAGS="${HOSTCFLAGS:+$HOSTCFLAGS }-DOPENSSL_ENGINE_STUBS")
+fi
+
+# Apply vendor patches idempotently (works in both git and non-git ../vendor trees)
+VENDOR_DIR="${VENDOR_DIR:-$SRC_ROOT/../vendor}"
+PATCH_DIR="$BUILD_TOOLS_DIR/patches"
+if [ -d "$VENDOR_DIR" ] && [ -d "$PATCH_DIR" ]; then
+    echo "::group::[0/5] Applying vendor patches idempotently"
+    for patch_file in "$PATCH_DIR"/*.patch; do
+        [ -e "$patch_file" ] || continue
+        if [ -d "$VENDOR_DIR/.git" ] && git -C "$VENDOR_DIR" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+            echo "[=] Already applied (git): $(basename "$patch_file")"
+        elif patch -d "$VENDOR_DIR" -p1 --reverse --dry-run --silent --force < "$patch_file" >/dev/null 2>&1; then
+            echo "[=] Already applied: $(basename "$patch_file")"
+        else
+            echo "[+] Applying vendor patch: $(basename "$patch_file")"
+            patch -d "$VENDOR_DIR" -p1 --forward --batch < "$patch_file"
+        fi
+    done
+    echo "::endgroup::"
+fi
+
 # Configuration merge
 echo "::group::[1/5] Merging defconfig and custom_rmx3357.config"
 echo "=== [1/5] Merging defconfig and custom_rmx3357.config ==="
@@ -114,36 +164,56 @@ JOBS="${JOBS:-$(nproc)}"
 make "${MAKE_VARS[@]}" -j"$JOBS" Image.gz modules
 echo "::endgroup::"
 
-# Check struct offsets via pahole
-echo "::group::[3/5] Checking struct offsets via pahole"
-echo "=== [3/5] Checking struct offsets via pahole ==="
+# Check struct offsets/sizes via pahole and verify touchpanel symbol linkage
+echo "::group::[3/5] Checking KABI structs and vendor symbols"
+echo "=== [3/5] Checking KABI structs and vendor symbols ==="
 if ! command -v pahole &>/dev/null; then
     echo "::error::pahole utility not found in PATH! Aborting build."
     exit 1
 fi
 
-OFFSET_LINE=$(pahole -C net_device "$OUT_DIR/vmlinux" | grep -E "dev_addr;" || true)
-echo "Pahole net_device dev_addr line: $OFFSET_LINE"
-DEV_ADDR_OFFSET=$(echo "$OFFSET_LINE" | sed -E 's/.*dev_addr;[[:space:]]*\/\*[[:space:]]*([0-9]+).*/\1/')
-if [ "$DEV_ADDR_OFFSET" != "752" ]; then
-    echo "::error::ABI error: dev_addr offset ($DEV_ADDR_OFFSET) != 752"
-    exit 1
-fi
-echo "[+] Struct offset OK: net_device.dev_addr is 752 bytes (0x2f0)."
+check_struct_size() {
+    local struct_name="$1"
+    local expected_size="$2"
+    local actual_size
+    actual_size=$(pahole -C "$struct_name" "$OUT_DIR/vmlinux" | sed -nE 's/.*\/\* size: ([0-9]+).*/\1/p' | awk 'END {print}')
+    if [ "$actual_size" != "$expected_size" ]; then
+        echo "::error::KABI error: sizeof(struct $struct_name) = '${actual_size:-unknown}' != $expected_size"
+        exit 1
+    fi
+    echo "[+] Struct size OK: sizeof(struct $struct_name) == $expected_size bytes."
+}
 
-TASK_THREAD_LINE=$(pahole -C task_struct "$OUT_DIR/vmlinux" | grep -E "struct thread_struct[[:space:]]+thread;" || true)
-echo "Pahole task_struct thread line: $TASK_THREAD_LINE"
-THREAD_OFFSET=$(echo "$TASK_THREAD_LINE" | sed -E 's/.*thread;[[:space:]]*\/\*[[:space:]]*([0-9]+).*/\1/')
-if [ "$THREAD_OFFSET" != "3168" ]; then
-    echo "::error::ABI error: task_struct.thread offset ($THREAD_OFFSET) != 3168"
+DEV_ADDR_OFFSET=$(pahole -C net_device "$OUT_DIR/vmlinux" | sed -nE 's/.*\*[[:space:]]*dev_addr;[[:space:]]*\/\*[[:space:]]*([0-9]+).*/\1/p' | awk 'NR==1 {print}')
+if [ "$DEV_ADDR_OFFSET" != "752" ]; then
+    echo "::error::KABI error: net_device.dev_addr offset '${DEV_ADDR_OFFSET:-unknown}' != 752"
     exit 1
 fi
-echo "[+] Struct offset OK: task_struct.thread is 3168 bytes."
+echo "[+] Struct offset OK: net_device.dev_addr == 752 bytes (0x2f0)."
+
+THREAD_OFFSET=$(pahole -C task_struct "$OUT_DIR/vmlinux" | sed -nE 's/.*struct thread_struct[[:space:]]+thread;[[:space:]]*\/\*[[:space:]]*([0-9]+).*/\1/p' | awk 'NR==1 {print}')
+if [ "$THREAD_OFFSET" != "3168" ]; then
+    echo "::error::KABI error: task_struct.thread offset '${THREAD_OFFSET:-unknown}' != 3168"
+    exit 1
+fi
+echo "[+] Struct offset OK: task_struct.thread == 3168 bytes."
+
+check_struct_size vfsmount 64
+check_struct_size sk_buff 248
+check_struct_size tcp_sock 2248
+check_struct_size inet_connection_sock 1440
+
+TP_SYM=$("$LLVM_NM" "$OUT_DIR/vmlinux" | awk '$3 == "oplus_touch_set_high_frame_rate" {sym = $2} END {print sym}')
+if [ "$TP_SYM" != "T" ]; then
+    echo "::error::oplus_touch_set_high_frame_rate symbol type is '${TP_SYM:-missing}' (expected strong 'T')"
+    exit 1
+fi
+echo "[+] Touchpanel symbol OK: oplus_touch_set_high_frame_rate is strong text (T)."
 echo "::endgroup::"
 
 # Image size verification and module packaging
-echo "::group::[4/5] Verifying Image.gz size and Collecting Modules"
-echo "=== [4/5] Verifying Image.gz size and Collecting Modules ==="
+echo "::group::[4/5] Verifying Image.gz size and Packaging Modules"
+echo "=== [4/5] Verifying Image.gz size and Packaging Modules ==="
 IMAGE_PATH="$OUT_DIR/arch/arm64/boot/Image.gz"
 if [ ! -f "$IMAGE_PATH" ]; then
     echo "::error::Kernel image not found at $IMAGE_PATH!"
@@ -162,61 +232,83 @@ echo "[+] Image size OK: $IMAGE_SIZE bytes fits in 32 MB boot partition."
 cp "$IMAGE_PATH" "$OUT_DIR/Image.gz"
 echo "[+] Copied raw kernel image to $OUT_DIR/Image.gz"
 
-MODULES_COUNT=$(find "$OUT_DIR" -name "*.ko" | wc -l)
-echo "Compiled $MODULES_COUNT kernel modules in $OUT_DIR"
+KREL=$(cat "$OUT_DIR/include/config/kernel.release" 2>/dev/null || make "${MAKE_VARS[@]}" -s kernelrelease | tail -n 1)
+MODULES_STAGE="$OUT_DIR/modules_stage"
+rm -rf "$MODULES_STAGE"
+make "${MAKE_VARS[@]}" INSTALL_MOD_PATH="$MODULES_STAGE" INSTALL_MOD_STRIP=1 modules_install
+rm -f "$MODULES_STAGE/lib/modules/$KREL/source" "$MODULES_STAGE/lib/modules/$KREL/build"
+
+if ! command -v depmod &>/dev/null; then
+    echo "::error::depmod utility not found in PATH! Install kmod."
+    exit 1
+fi
+depmod -b "$MODULES_STAGE" "$KREL"
+
+MODULES_COUNT=$(find "$MODULES_STAGE/lib/modules/$KREL" -name "*.ko" | wc -l)
+echo "[+] Staged and indexed $MODULES_COUNT kernel modules for $KREL"
+tar -C "$MODULES_STAGE" -czf "$OUT_DIR/rmx3357-neocore-modules.tar.gz" lib
+echo "[+] Packaged modules tarball: $OUT_DIR/rmx3357-neocore-modules.tar.gz"
 echo "::endgroup::"
 
-# Repack boot image
-echo "::group::[5/5] Repacking boot image"
-echo "=== [5/5] Repacking boot image ==="
-if [ ! -f "$BOOT_TEMPLATE" ]; then
-    echo "::error::Stock boot template not found: $BOOT_TEMPLATE"
-    exit 1
-fi
+# Repack dual boot images (SELinux Enforcing for stock ROM + Permissive for beta custom ROMs)
+echo "::group::[5/5] Repacking dual boot images"
+echo "=== [5/5] Repacking dual boot images ==="
 
-if [ ! -x "$MAGISKBOOT" ]; then
-    chmod +x "$MAGISKBOOT" 2>/dev/null || true
-fi
+KSU_FORCE_FEATURES="${KSU_FORCE_FEATURES:-kernel_umount:1}"
 
-if [ ! -x "$MAGISKBOOT" ]; then
-    echo "::error::magiskboot not found or not executable: $MAGISKBOOT"
-    exit 1
-fi
+repack_boot_image() {
+    local out_img="$1"
+    local extra_cmdline="$2"
+    local repack_dir="$OUT_DIR/repack_tmp"
+    local img_size
 
-REPACK_DIR="$OUT_DIR/repack_tmp"
-rm -rf "$REPACK_DIR"
-mkdir -p "$REPACK_DIR"
-cd "$REPACK_DIR"
+    rm -rf "$repack_dir"
+    mkdir -p "$repack_dir"
+    (
+        cd "$repack_dir"
+        "$MAGISKBOOT" unpack -h "$BOOT_TEMPLATE"
+        cp "$IMAGE_PATH" kernel
+        if [ -f header ] && [ -n "$extra_cmdline" ]; then
+            sed -i "s/^cmdline=.*/& ${extra_cmdline}/" header
+            echo "[+] Appended to $(basename "$out_img") cmdline: $extra_cmdline"
+        fi
+        "$MAGISKBOOT" repack "$BOOT_TEMPLATE" "$out_img"
+    )
+    rm -rf "$repack_dir"
 
-"$MAGISKBOOT" unpack -h "$BOOT_TEMPLATE"
-cp "$IMAGE_PATH" kernel
-
-if [ -f header ]; then
-    # Inject permissive SELinux flags to prevent Phoenix Boot Watchdog panic
-    sed -i "s/^cmdline=.*/& androidboot.selinux=permissive enforcing=0/" header
-    echo "[+] Injected permissive SELinux flags into boot cmdline"
-
-    KSU_FORCE_FEATURES="${KSU_FORCE_FEATURES:-kernel_umount:1}"
-    if [ -n "$KSU_FORCE_FEATURES" ]; then
-        sed -i "s/^cmdline=.*/& kernelsu.force_feature=$KSU_FORCE_FEATURES/" header
-        echo "[+] Injected into boot cmdline: kernelsu.force_feature=$KSU_FORCE_FEATURES"
+    img_size=$(stat -c%s "$out_img")
+    echo "Generated $out_img size: $img_size bytes"
+    if [ "$img_size" -ne 33554432 ]; then
+        echo "::error::Boot image size ($img_size) != 33554432 (32 MB) for $out_img"
+        exit 1
     fi
+    echo "[+] Boot image size OK: 33554432 bytes."
+}
+
+CMDLINE_ENFORCING="phx_rus_conf.main_on=0"
+CMDLINE_PERMISSIVE="androidboot.selinux=permissive enforcing=0 phx_rus_conf.main_on=0"
+if [ -n "$KSU_FORCE_FEATURES" ]; then
+    CMDLINE_ENFORCING="$CMDLINE_ENFORCING kernelsu.force_feature=$KSU_FORCE_FEATURES"
+    CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE kernelsu.force_feature=$KSU_FORCE_FEATURES"
 fi
-"$MAGISKBOOT" repack "$BOOT_TEMPLATE" "$OUT_DIR/boot-rmx3357-neocore.img"
-rm -rf "$REPACK_DIR"
 
-BOOT_IMG_SIZE=$(stat -c%s "$OUT_DIR/boot-rmx3357-neocore.img")
-echo "Generated $OUT_DIR/boot-rmx3357-neocore.img size: $BOOT_IMG_SIZE bytes"
+repack_boot_image "$OUT_DIR/boot-rmx3357-neocore.img" "$CMDLINE_ENFORCING"
+repack_boot_image "$OUT_DIR/boot-rmx3357-neocore-permissive.img" "$CMDLINE_PERMISSIVE"
 
-if [ "$BOOT_IMG_SIZE" -ne 33554432 ]; then
-    echo "::error::Boot image size ($BOOT_IMG_SIZE) != 33554432 (32 MB)"
-    exit 1
-fi
-echo "[+] Boot image size OK: 33554432 bytes."
-
-# Asset 2: Stock Fastboot rollback boot image
+# Stock Fastboot rollback boot image
 cp "$BOOT_TEMPLATE" "$OUT_DIR/boot-rmx3357-stock-500.img"
 echo "Prepared stock rollback boot: $OUT_DIR/boot-rmx3357-stock-500.img ($(stat -c%s "$OUT_DIR/boot-rmx3357-stock-500.img") bytes)"
+
+(
+    cd "$OUT_DIR"
+    sha256sum \
+        boot-rmx3357-neocore.img \
+        boot-rmx3357-neocore-permissive.img \
+        boot-rmx3357-stock-500.img \
+        Image.gz \
+        rmx3357-neocore-modules.tar.gz > SHA256SUMS.txt
+)
+echo "[+] Wrote $OUT_DIR/SHA256SUMS.txt"
 
 echo "::endgroup::"
 

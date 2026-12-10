@@ -79,6 +79,9 @@ int create_user_ns(struct cred *new)
 	struct ucounts *ucounts;
 	int ret, i;
 
+	if (!ns_capable(current_user_ns(), CAP_SYS_ADMIN))
+		return -EPERM;
+
 	ret = -ENOSPC;
 	if (parent_ns->level > 32)
 		goto fail;
@@ -162,6 +165,9 @@ int unshare_userns(unsigned long unshare_flags, struct cred **new_cred)
 
 	if (!(unshare_flags & CLONE_NEWUSER))
 		return 0;
+
+	if (!ns_capable(current_user_ns(), CAP_SYS_ADMIN))
+		return -EPERM;
 
 	cred = prepare_creds();
 	if (cred) {

@@ -894,8 +894,17 @@ static int ncm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 		if (ncm->port.in_ep->enabled) {
 			DBG(cdev, "reset ncm\n");
 			ncm->timer_stopping = true;
-			ncm->netdev = NULL;
+			WRITE_ONCE(ncm->netdev, NULL);
 			gether_disconnect(&ncm->port);
+			hrtimer_try_to_cancel(&ncm->task_timer);
+			if (ncm->skb_tx_data) {
+				dev_kfree_skb_any(ncm->skb_tx_data);
+				ncm->skb_tx_data = NULL;
+			}
+			if (ncm->skb_tx_ndp) {
+				dev_kfree_skb_any(ncm->skb_tx_ndp);
+				ncm->skb_tx_ndp = NULL;
+			}
 			ncm_reset_values(ncm);
 		}
 
@@ -930,7 +939,7 @@ static int ncm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
 			net = gether_connect(&ncm->port);
 			if (IS_ERR(net))
 				return PTR_ERR(net);
-			ncm->netdev = net;
+			WRITE_ONCE(ncm->netdev, net);
 			ncm->timer_stopping = false;
 		}
 
@@ -1368,9 +1377,9 @@ static void ncm_disable(struct usb_function *f)
 
 	if (ncm->port.in_ep->enabled) {
 		ncm->timer_stopping = true;
-		hrtimer_cancel(&ncm->task_timer);
-		ncm->netdev = NULL;
+		WRITE_ONCE(ncm->netdev, NULL);
 		gether_disconnect(&ncm->port);
+		hrtimer_try_to_cancel(&ncm->task_timer);
 		if (ncm->skb_tx_data) {
 			dev_kfree_skb_any(ncm->skb_tx_data);
 			ncm->skb_tx_data = NULL;
@@ -1723,10 +1732,12 @@ static struct usb_function *ncm_alloc(struct usb_function_instance *fi)
 }
 
 DECLARE_USB_FUNCTION(ncm, ncm_alloc_inst, ncm_alloc);
+#if !IS_ENABLED(CONFIG_USB_CONFIGFS_RNDIS)
 /* vendor init.rc references functions/rndis.gs4 on erofs; registering NCM
  * under "rndis" satisfies that without touching read-only partitions.
- * CONFIG_USB_CONFIGFS_RNDIS=n so the name does not collide. */
+ */
 DECLARE_USB_FUNCTION(rndis, ncm_alloc_inst, ncm_alloc);
+#endif
 
 static int __init ncm_mod_init(void)
 {
@@ -1735,15 +1746,19 @@ static int __init ncm_mod_init(void)
 	ret = usb_function_register(&ncmusb_func);
 	if (ret)
 		return ret;
+#if !IS_ENABLED(CONFIG_USB_CONFIGFS_RNDIS)
 	ret = usb_function_register(&rndisusb_func);
 	if (ret)
 		usb_function_unregister(&ncmusb_func);
+#endif
 	return ret;
 }
 
 static void __exit ncm_mod_exit(void)
 {
+#if !IS_ENABLED(CONFIG_USB_CONFIGFS_RNDIS)
 	usb_function_unregister(&rndisusb_func);
+#endif
 	usb_function_unregister(&ncmusb_func);
 }
 

@@ -558,6 +558,10 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
 	net = dev->net;
 
 	if (!dev->port_usb) {
+		if (req->context)
+			dev_kfree_skb_any(req->context);
+		else if (dev->tx_req_bufsize)
+			kfree(req->buf);
 		usb_ep_free_request(ep, req);
 		return;
 	}

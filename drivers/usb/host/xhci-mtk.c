@@ -217,8 +217,10 @@ static void xhci_mtk_dbg_exit(struct xhci_hcd_mtk *mtk)
 	u8 idx = 0;
 
 	for (; idx < PROC_FILES_NUM; idx++) {
-		if (proc_files[idx])
+		if (proc_files[idx]) {
 			proc_remove(proc_files[idx]);
+			proc_files[idx] = NULL;
+		}
 	}
 }
 

@@ -1,7 +1,12 @@
 #!/system/bin/sh
 # Boot service for RMX3357 (MT6893); runs post-/data-decrypt
 
-# Main System Optimization & Debloat (runs after boot completed)
+case "$0" in
+    /*) MODDIR="${0%/*}" ;;
+    *)  MODDIR="/data/adb/modules/rmx3357_neocore_companion" ;;
+esac
+
+# Main system tuning and debloat (runs after boot completed)
 (
     while [ "$(getprop sys.boot_completed)" != "1" ]; do
         sleep 2
@@ -21,29 +26,15 @@
         stop "$svc" 2>/dev/null
     done
 
-    # Stop ColorOS telemetry & crash aggregators (oiface kept running for GPU DVFS & touch-boost)
+    # Stop ColorOS telemetry & crash aggregators (oiface kept for GPU DVFS & touch-boost)
     for svc in common_dcs criticallog phoenix_log_manager; do
         stop "$svc" 2>/dev/null
     done
 
-    # ART runtime
-    setprop dalvik.vm.heapstartsize 12m
-    total_ram_kb=$(grep MemTotal /proc/meminfo 2>/dev/null | awk '{print $2}')
-    if [ -n "$total_ram_kb" ] && [ "$total_ram_kb" -ge 10000000 ]; then
-        setprop dalvik.vm.heapgrowthlimit 512m
-        setprop dalvik.vm.heapsize 768m
-    else
-        setprop dalvik.vm.heapgrowthlimit 384m
-        setprop dalvik.vm.heapsize 512m
-    fi
-    setprop dalvik.vm.heapminfree 12m
-    setprop dalvik.vm.heapmaxfree 48m
-    setprop dalvik.vm.heaptargetutilization 0.70
-
-    
     write_node /proc/perfmgr/boost_ctrl/eas_ctrl/sched_boost 0
 
-    # VFS security
+    # Kernel & VFS hardening
+    write_node /proc/sys/kernel/unprivileged_bpf_disabled 1
     write_node /proc/sys/fs/protected_symlinks 1
     write_node /proc/sys/fs/protected_hardlinks 1
     write_node /proc/sys/fs/protected_fifos 2
@@ -53,72 +44,11 @@
     write_node /dev/cpuset/restricted/cpus 0-3
     write_node /dev/cpuset/foreground/cpus 0-7
 
-    # IRQ affinity (pin BT and housekeeping to little cores)
-    sync_bt_affinity() {
-        
-        bt_pid=$(pidof com.android.bluetooth 2>/dev/null)
-        if [ -n "$bt_pid" ]; then
-            for _pid in $bt_pid; do
-            for task in /proc/"$_pid"/task/*; do
-                [ -r "$task/comm" ] || continue
-                read -r comm < "$task/comm" 2>/dev/null
-                case "$comm" in
-                    bt_a2dp_source_*|bt_stack_manage*|bta_media_*|BluetoothA2dp*)
-                        tid="${task##*/}"
-                        [ -w /dev/cpuset/system-background/tasks ] && echo "$tid" > /dev/cpuset/system-background/tasks 2>/dev/null
-                        taskset -p 0f "$tid" >/dev/null 2>&1
-                        ;;
-                esac
-            done
-            done
-        fi
+    # BT & HAL affinity via shared helper
+    if [ -f "$MODDIR/power_sync.sh" ]; then
+        /system/bin/sh "$MODDIR/power_sync.sh" --sync-bt
+    fi
 
-        
-        hal_pid=$(pidof android.hardware.bluetooth@1.1-service-mediatek 2>/dev/null)
-        if [ -n "$hal_pid" ]; then
-            for _pid in $hal_pid; do
-                [ -w /dev/cpuset/system-background/cgroup.procs ] && echo "$_pid" > /dev/cpuset/system-background/cgroup.procs 2>/dev/null
-                for task in /proc/"$_pid"/task/*; do
-                    [ -d "$task" ] || continue
-                    tid="${task##*/}"
-                    taskset -p 0f "$tid" >/dev/null 2>&1
-                done
-            done
-        fi
-
-        
-        [ -w /proc/irq/18/smp_affinity ] && echo 01 > /proc/irq/18/smp_affinity 2>/dev/null   # TX DMA -> Core 0
-        [ -w /proc/irq/19/smp_affinity ] && echo 02 > /proc/irq/19/smp_affinity 2>/dev/null   # RX DMA -> Core 1
-        [ -w /proc/irq/228/smp_affinity ] && echo 04 > /proc/irq/228/smp_affinity 2>/dev/null # BT Wakeup -> Core 2
-        [ -w /proc/irq/17/smp_affinity ] && echo 08 > /proc/irq/17/smp_affinity 2>/dev/null   # BTIF -> Core 3
-        [ -w /proc/irq/281/smp_affinity ] && echo 08 > /proc/irq/281/smp_affinity 2>/dev/null # BTCVSD -> Core 3
-
-        
-        for b in android.hardware.health@2.1-service android.hardware.power.stats-impl.oplus android.hardware.thermal@2.0-service.mtk; do
-            spid=$(pidof "$b" 2>/dev/null)
-            if [ -n "$spid" ]; then
-                for _pid in $spid; do
-                    [ -w /dev/cpuset/system-background/cgroup.procs ] && echo "$_pid" > /dev/cpuset/system-background/cgroup.procs 2>/dev/null
-                    for task in /proc/"$_pid"/task/*; do
-                        [ -d "$task" ] || continue
-                        tid="${task##*/}"
-                        taskset -p 0f "$tid" >/dev/null 2>&1
-                    done
-                done
-            fi
-        done
-
-        
-        ril_pid=$(pidof mtkfusionrild 2>/dev/null)
-        if [ -n "$ril_pid" ]; then
-            for _pid in $ril_pid; do
-                [ -w /dev/cpuset/system-background/cgroup.procs ] && echo "$_pid" > /dev/cpuset/system-background/cgroup.procs 2>/dev/null
-            done
-        fi
-    }
-    sync_bt_affinity
-
-    
     write_node /proc/sys/kernel/sched_migration_cost_ns 200000
     write_node /proc/sys/kernel/timer_migration 1
     write_node /sys/module/ged/parameters/gx_force_cpu_boost 0
@@ -148,7 +78,6 @@
     write_node /proc/sys/net/ipv4/tcp_autocorking 0
     write_node /proc/sys/net/ipv4/tcp_fastopen 3
 
-    
     write_node /proc/net/wlan/dbgLevel "0xff:0x00"
     chown root:system /proc/config.gz && chmod 0440 /proc/config.gz 2>/dev/null || true
     setprop persist.vendor.aee.log.status 0
@@ -159,10 +88,6 @@
 ) &
 
 # Launch power profile sync daemon
-case "$0" in
-    /*) MODDIR="${0%/*}" ;;
-    *)  MODDIR="/data/adb/modules/rmx3357_neocore_companion" ;;
-esac
 if [ -f "$MODDIR/power_sync.sh" ] && ! pgrep -f "$MODDIR/power_sync.sh" >/dev/null 2>&1; then
     nohup /system/bin/sh "$MODDIR/power_sync.sh" >/dev/null 2>&1 < /dev/null &
 fi

@@ -1,12 +1,10 @@
 #!/system/bin/sh
 # Sync ColorOS power tiles to kernel sched_power_profile via inotifyd.
-# inotifyd wakes only on file close/move events, no polling involved.
-#
 # Profiles mapping for /proc/sys/kernel/sched_power_profile:
-#   GT Mode tile         (gt_mode_state_setting=1)      -> Profile 3 (GT Mode)
-#   Super Power Saving   (super_powersave_mode_state=1) -> Profile 0 (Super Power Saving)
-#   Power Saving         (global low_power=1)           -> Profile 1 (Power Saving)
-#   Normal daily state                                  -> Profile 2 (Balanced)
+#   GT Mode tile         (gt_mode_state_setting=1)      -> 3 (GT Mode)
+#   Super Power Saving   (super_powersave_mode_state=1) -> 0 (Super Power Saving)
+#   Power Saving         (global low_power=1)           -> 1 (Power Saving)
+#   Normal daily state                                  -> 2 (Balanced)
 
 PROFILE_NODE="/proc/sys/kernel/sched_power_profile"
 PPM_CORE_NODE="/proc/ppm/policy/forcelimit_cpu_core"
@@ -14,78 +12,71 @@ GED_HAL_MARGIN_NODE="/sys/kernel/ged/hal/dvfs_margin_value"
 GPU_MARGIN_NODE="/sys/module/ged/parameters/gx_fb_dvfs_margin"
 TARGET_DIR="/data/system/users/0"
 BT_STATE_DIR="/data/misc/bluetooth"
+STATE_FILE="/dev/.power_sync_last"
+DEFER_FLAG="/dev/.power_sync_deferred"
 
-# Wait for Android framework to fully boot
-while [ "$(getprop sys.boot_completed)" != "1" ]; do
-    sleep 3
-done
-sleep 5
-
-# Ensure node exists before proceeding
-if [ ! -w "$PROFILE_NODE" ]; then
-    log -t power_sync "Kernel does not expose $PROFILE_NODE, exiting"
-    exit 0
-fi
-
-last_profile=-1
-_last_sync_ts=0
+save_state() {
+    _tmp=$(mktemp "${STATE_FILE}.tmp.XXXXXX" 2>/dev/null) || _tmp="${STATE_FILE}.tmp.$$"
+    printf '%s %s\n' "$last_profile" "$_last_sync_ts" > "$_tmp" 2>/dev/null &&
+        mv -f "$_tmp" "$STATE_FILE" 2>/dev/null ||
+        rm -f "$_tmp" 2>/dev/null
+}
 
 sync_profile() {
-    
+    if [ -r "$STATE_FILE" ]; then
+        read -r last_profile _last_sync_ts < "$STATE_FILE" 2>/dev/null
+    fi
+    [ -n "$last_profile" ] || last_profile=-1
+    [ -n "$_last_sync_ts" ] || _last_sync_ts=0
+
     read -r _up _ < /proc/uptime 2>/dev/null
     _sec="${_up%%.*}"
     _frac="${_up#*.}"
-    _dec="${_frac%${_frac#?}}"
-    _ts="$(( _sec * 10 + ${_dec:-0} ))"
+    _dec="${_frac%"${_frac#?}"}"
+    _ts="$(( ${_sec:-0} * 10 + ${_dec:-0} ))"
+
     if [ "$(( _ts - _last_sync_ts ))" -lt 3 ]; then
-        
-        if [ ! -f /dev/cpuset/.sync_deferred ]; then
-            touch /dev/cpuset/.sync_deferred 2>/dev/null
-            ( sleep 1; rm -f /dev/cpuset/.sync_deferred 2>/dev/null; sync_profile ) >/dev/null 2>&1 &
+        if [ ! -f "$DEFER_FLAG" ]; then
+            : > "$DEFER_FLAG" 2>/dev/null
+            ( sleep 1; rm -f "$DEFER_FLAG" 2>/dev/null; sync_profile ) >/dev/null 2>&1 &
         fi
         return 0
     fi
     _last_sync_ts=$_ts
-    
+    save_state
+
     gt_val=$(settings get system gt_mode_state_setting 2>/dev/null)
     if [ "$gt_val" = "1" ]; then
         target_profile=3
         profile_name="GT Mode"
     else
-        
         super_val=$(settings get system super_powersave_mode_state 2>/dev/null)
         if [ "$super_val" = "1" ]; then
             target_profile=0
             profile_name="Super Power Saving"
         else
-            
             eco_val=$(settings get global low_power 2>/dev/null)
             if [ "$eco_val" = "1" ]; then
                 target_profile=1
                 profile_name="Power Saving"
             else
-                
                 target_profile=2
                 profile_name="Balanced"
             fi
         fi
     fi
 
-    
     if [ "$target_profile" -ne "$last_profile" ]; then
         if [ "$target_profile" -eq 0 ]; then
-            
             if [ -w "$PPM_CORE_NODE" ]; then
                 printf "%s\n" "-1 -1 0 0 -1 -1" > "$PPM_CORE_NODE" 2>/dev/null
             fi
         else
-            
             if [ -w "$PPM_CORE_NODE" ]; then
                 printf "%s\n" "-1 -1 -1 -1 -1 -1" > "$PPM_CORE_NODE" 2>/dev/null
             fi
         fi
 
-        
         if [ "$target_profile" -eq 0 ] || [ "$target_profile" -eq 1 ]; then
             [ -w "$GED_HAL_MARGIN_NODE" ] && echo "10" > "$GED_HAL_MARGIN_NODE" 2>/dev/null
             [ -w "$GPU_MARGIN_NODE" ] && echo "100" > "$GPU_MARGIN_NODE" 2>/dev/null
@@ -97,11 +88,11 @@ sync_profile() {
         echo "$target_profile" > "$PROFILE_NODE" 2>/dev/null
         log -t power_sync "Switched to profile $target_profile ($profile_name: GT=$gt_val Super=$super_val Eco=$eco_val)"
         last_profile=$target_profile
+        save_state
     fi
 }
 
 sync_bt_affinity() {
-    
     bt_pid=$(pidof com.android.bluetooth 2>/dev/null)
     if [ -n "$bt_pid" ]; then
         for _pid in $bt_pid; do
@@ -119,7 +110,6 @@ sync_bt_affinity() {
         done
     fi
 
-    
     hal_pid=$(pidof android.hardware.bluetooth@1.1-service-mediatek 2>/dev/null)
     if [ -n "$hal_pid" ]; then
         for _pid in $hal_pid; do
@@ -132,14 +122,33 @@ sync_bt_affinity() {
         done
     fi
 
-    
-    [ -w /proc/irq/18/smp_affinity ] && echo 01 > /proc/irq/18/smp_affinity 2>/dev/null   # TX DMA -> Core 0
-    [ -w /proc/irq/19/smp_affinity ] && echo 02 > /proc/irq/19/smp_affinity 2>/dev/null   # RX DMA -> Core 1
-    [ -w /proc/irq/228/smp_affinity ] && echo 04 > /proc/irq/228/smp_affinity 2>/dev/null # BT Wakeup -> Core 2
-    [ -w /proc/irq/17/smp_affinity ] && echo 08 > /proc/irq/17/smp_affinity 2>/dev/null   # BTIF -> Core 3
-    [ -w /proc/irq/281/smp_affinity ] && echo 08 > /proc/irq/281/smp_affinity 2>/dev/null # BTCVSD -> Core 3
+    # Resolve BT/BTIF IRQ numbers dynamically from /proc/interrupts
+    if [ -r /proc/interrupts ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                *:*)
+                    irq="${line%%:*}"
+                    irq="${irq##* }"
+                    case "$irq" in
+                        ""|*[!0-9]*) continue ;;
+                    esac
+                    ;;
+                *) continue ;;
+            esac
+            mask=""
+            case "$line" in
+                *"mtk btif tx dma irq"*) mask="01" ;; # Core 0
+                *"mtk btif rx dma irq"*) mask="02" ;; # Core 1
+                *"BTIF_WAKEUP_IRQ"*)     mask="04" ;; # Core 2
+                *"mtk btif irq"*)        mask="08" ;; # Core 3
+                *"BTCVSD_ISR_Handle"*)   mask="08" ;; # Core 3
+            esac
+            if [ -n "$mask" ] && [ -w "/proc/irq/$irq/smp_affinity" ]; then
+                echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null
+            fi
+        done < /proc/interrupts
+    fi
 
-    
     for b in android.hardware.health@2.1-service android.hardware.power.stats-impl.oplus android.hardware.thermal@2.0-service.mtk; do
         spid=$(pidof "$b" 2>/dev/null)
         if [ -n "$spid" ]; then
@@ -154,7 +163,6 @@ sync_bt_affinity() {
         fi
     done
 
-    
     ril_pid=$(pidof mtkfusionrild 2>/dev/null)
     if [ -n "$ril_pid" ]; then
         for _pid in $ril_pid; do
@@ -163,13 +171,52 @@ sync_bt_affinity() {
     fi
 }
 
+if [ "${1:-}" = "--sync-bt" ]; then
+    sync_bt_affinity
+    exit 0
+fi
+
+# Wait for Android framework to fully boot
+while [ "$(getprop sys.boot_completed)" != "1" ]; do
+    sleep 3
+done
+sleep 5
+
+if [ ! -w "$PROFILE_NODE" ]; then
+    log -t power_sync "Kernel does not expose $PROFILE_NODE, exiting"
+    exit 0
+fi
+
+if ! command -v inotifyd >/dev/null 2>&1; then
+    log -t power_sync "inotifyd binary missing, running one-shot sync only"
+    sync_profile
+    sync_bt_affinity
+    exit 0
+fi
+
+trap 'rm -f "${STATE_FILE}".tmp* 2>/dev/null' EXIT
+rm -f "$STATE_FILE" "${STATE_FILE}".tmp* "$DEFER_FLAG" 2>/dev/null
+
 # Initial synchronization on boot
 sync_profile
 sync_bt_affinity
 
 # Watch system settings and Bluetooth state updates via inotify
+backoff=2
+fast_fails=0
 while true; do
-    inotifyd - "$TARGET_DIR:cy" "$BT_STATE_DIR:cy" 2>/dev/null | while read -r event dir file; do
+    set --
+    [ -d "$TARGET_DIR" ] && set -- "$@" "$TARGET_DIR:cy"
+    [ -d "$BT_STATE_DIR" ] && set -- "$@" "$BT_STATE_DIR:cy"
+    if [ "$#" -eq 0 ]; then
+        log -t power_sync "No watch directories exist ($TARGET_DIR, $BT_STATE_DIR), exiting"
+        exit 1
+    fi
+
+    read -r start_s _ < /proc/uptime 2>/dev/null
+    start_s="${start_s%%.*}"
+
+    inotifyd - "$@" 2>/dev/null | while read -r _event _dir file; do
         case "$file" in
             settings_system.xml|settings_global.xml)
                 sync_profile
@@ -179,5 +226,20 @@ while true; do
                 ;;
         esac
     done
-    sleep 2
+
+    read -r end_s _ < /proc/uptime 2>/dev/null
+    end_s="${end_s%%.*}"
+    elapsed=$(( ${end_s:-0} - ${start_s:-0} ))
+    if [ "$elapsed" -ge 10 ]; then
+        backoff=2
+        fast_fails=0
+    else
+        fast_fails=$(( fast_fails + 1 ))
+        if [ "$fast_fails" -ge 6 ]; then
+            log -t power_sync "inotifyd exited $fast_fails times in <10s, stopping"
+            exit 1
+        fi
+        sleep "$backoff"
+        [ "$backoff" -lt 64 ] && backoff=$(( backoff * 2 ))
+    fi
 done

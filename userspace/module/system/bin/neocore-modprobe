@@ -1,0 +1,44 @@
+#!/system/bin/sh
+# Wrapper around modprobe targeting the NeoCore Companion modules tree.
+
+MOD_BASE="/data/adb/modules/rmx3357_neocore_companion/modules"
+KVER=$(uname -r 2>/dev/null)
+MOD_DIR="$MOD_BASE/lib/modules/$KVER"
+
+if [ ! -f "$MOD_DIR/modules.dep" ]; then
+    MOD_DIR=""
+    for d in "$MOD_BASE"/lib/modules/*; do
+        if [ -f "$d/modules.dep" ]; then
+            MOD_DIR="$d"
+            break
+        fi
+    done
+fi
+
+if [ -z "$MOD_DIR" ] || [ ! -f "$MOD_DIR/modules.dep" ]; then
+    printf '%s\n' "neocore-modprobe: modules.dep not found under $MOD_BASE/lib/modules" >&2
+    printf '%s\n' "Flash the companion zip containing kernel modules first." >&2
+    exit 1
+fi
+
+if [ "$#" -eq 0 ]; then
+    printf '%s\n' "Usage: neocore-modprobe [modprobe options] <module>..." >&2
+    exit 1
+fi
+
+# Android toybox modprobe expects the directory holding modules.dep directly.
+for bin in /system/bin/modprobe /vendor/bin/modprobe /sbin/modprobe; do
+    if [ -x "$bin" ]; then
+        if "$bin" --help 2>&1 | grep -qi "busybox"; then
+            exec "$bin" -d "$MOD_BASE" "$@"
+        fi
+        exec "$bin" -d "$MOD_DIR" "$@"
+    fi
+done
+
+if [ -x /data/adb/ksu/bin/busybox ]; then
+    exec /data/adb/ksu/bin/busybox modprobe -d "$MOD_BASE" "$@"
+fi
+
+printf '%s\n' "neocore-modprobe: trusted modprobe binary not found" >&2
+exit 1

@@ -120,14 +120,17 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 			return -EPERM;
 
 		int fd = ksu_install_fd();
+		if (fd < 0)
+			return fd;
 		// downstream: dereference all arg usage!
 		if (copy_to_user((void __user *)*arg, &fd, sizeof(fd))) {
 			pr_err("install ksu fd reply err\n");
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
-		close_fd(fd);
+			close_fd(fd);
 #else
-		__close_fd(current->files, fd);
+			__close_fd(current->files, fd);
 #endif
+			return -EFAULT;
 		}
 		return 0;
 	}
@@ -160,8 +163,10 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		if (ret)
 			return 0;
 
-		if (copy_to_user((void __user *)*arg, &reply, sizeof(reply) ))
-			return 0;
+		if (copy_to_user((void __user *)*arg, &reply, sizeof(reply)))
+			return -EFAULT;
+
+		return 0;
 	}
 
 	if (magic2 == CHANGE_KSUVER) {
@@ -172,8 +177,10 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		pr_info("sys_reboot: ksu_change_ksuver to: %d\n", cmd);
 		ksuver_override = cmd;
 
-		if (copy_to_user((void __user *)*arg, &reply, sizeof(reply) ))
-			return 0;
+		if (copy_to_user((void __user *)*arg, &reply, sizeof(reply)))
+			return -EFAULT;
+
+		return 0;
 	}
 
 	// WARNING!!! triple ptr zone! ***
@@ -183,6 +190,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		if (current_uid().val != 0 || current_user_ns() != &init_user_ns)
 			return -EPERM;
 
+		static DEFINE_MUTEX(spoof_uname_lock);
 		char release_buf[65];
 		char version_buf[65];
 		static char original_release_buf[65] = {0};
@@ -200,7 +208,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 
 		// arg here is ***, dereference to pull out **
 		if (copy_from_user(&u_pptr, (void __user *)*ppptr, sizeof(u_pptr)))
-			return 0;
+			return -EFAULT;
 
 		pr_info("sys_reboot: u_pptr: 0x%llx \n", (unsigned long long)u_pptr);
 
@@ -208,22 +216,26 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		// we cannot dereference this as this is __user
 		// we just do another copy_from_user to get it
 		if (copy_from_user(&u_ptr, (void __user *)u_pptr, sizeof(u_ptr)))
-			return 0;
+			return -EFAULT;
 
 		pr_info("sys_reboot: u_ptr: 0x%llx \n", (unsigned long long)u_ptr);
 
 		// for release
 		if (strncpy_from_user(release_buf, (char __user *)u_ptr, sizeof(release_buf)) < 0)
-			return 0;
-		release_buf[sizeof(release_buf) - 1] = '\0'; 
+			return -EFAULT;
+		release_buf[sizeof(release_buf) - 1] = '\0';
 
 		// for version
 		if (strncpy_from_user(version_buf, (char __user *)(u_ptr + strlen(release_buf) + 1), sizeof(version_buf)) < 0)
-			return 0;
-		version_buf[sizeof(version_buf) - 1] = '\0'; 
+			return -EFAULT;
+		version_buf[sizeof(version_buf) - 1] = '\0';
 
+		mutex_lock(&spoof_uname_lock);
 		if (original_release_buf[0] == '\0') {
-			struct new_utsname *u_curr = utsname();
+			struct new_utsname *u_curr;
+
+			down_read(&uts_sem);
+			u_curr = utsname();
 			// we save current version as the original before modifying
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
 			strscpy(original_release_buf, u_curr->release, sizeof(original_release_buf));
@@ -232,32 +244,37 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 			strlcpy(original_release_buf, u_curr->release, sizeof(original_release_buf));
 			strlcpy(original_version_buf, u_curr->version, sizeof(original_version_buf));
 #endif
+			up_read(&uts_sem);
 			pr_info("sys_reboot: original uname saved: %s %s\n", original_release_buf, original_version_buf);
 		}
 
 		// so user can reset
-		if (!strcmp(release_buf, "default") || !strcmp(version_buf, "default") ) {
+		if (!strcmp(release_buf, "default") || !strcmp(version_buf, "default")) {
 			memcpy(release_buf, original_release_buf, sizeof(release_buf));
 			memcpy(version_buf, original_version_buf, sizeof(version_buf));
 		}
 
 		pr_info("sys_reboot: spoofing kernel to: %s - %s\n", release_buf, version_buf);
 
-		struct new_utsname *u = utsname();
-
 		down_write(&uts_sem);
+		{
+			struct new_utsname *u = utsname();
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
-		strscpy(u->release, release_buf, sizeof(u->release));
-		strscpy(u->version, version_buf, sizeof(u->version));
+			strscpy(u->release, release_buf, sizeof(u->release));
+			strscpy(u->version, version_buf, sizeof(u->version));
 #else
-		strlcpy(u->release, release_buf, sizeof(u->release));
-		strlcpy(u->version, version_buf, sizeof(u->version));
+			strlcpy(u->release, release_buf, sizeof(u->release));
+			strlcpy(u->version, version_buf, sizeof(u->version));
 #endif
+		}
 		up_write(&uts_sem);
+		mutex_unlock(&spoof_uname_lock);
 
 		// we write our confirmation on **
 		if (copy_to_user((void __user *)*arg, &reply, sizeof(reply)))
-			return 0;
+			return -EFAULT;
+
+		return 0;
 	}
 
 	if (current_user_ns() != &init_user_ns || (!ns_capable(current_user_ns(), CAP_SYS_BOOT) && current_uid().val != 0 && !is_manager() && !ksu_is_allow_uid_for_current(current_uid().val)))

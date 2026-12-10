@@ -143,7 +143,7 @@ static ssize_t my_write_context(struct file *file, char *buf, size_t size)
         return orig_context_write(file, buf, size);
     }
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
-    if (ksu_adb_root_should_hide_context(buf)) {
+    if (ksu_adb_root_should_hide_context(buf, size)) {
         return -EINVAL;
     }
 #endif
@@ -176,13 +176,35 @@ static ssize_t my_write_context(struct file *file, char *buf, size_t size)
     if (length)
         goto out;
 
-    length = security_context_to_sid(&fake_state, buf, size, &sid, GFP_KERNEL);
-    if (length)
-        goto out;
+    {
+        struct selinux_state state;
 
-    length = security_sid_to_context(&fake_state, sid, &canon, &len);
-    if (length)
+        rcu_read_lock();
+        state = fake_state;
+        state.ss = rcu_dereference_raw(fake_state.ss);
+        if (!state.initialized || !state.ss) {
+            rcu_read_unlock();
+            length = -EAGAIN;
+            goto out;
+        }
+        length = security_context_to_sid(&state, buf, size, &sid, GFP_ATOMIC);
+        if (length) {
+            rcu_read_unlock();
+            goto out;
+        }
+        length = security_sid_to_context(&state, sid, &canon, &len);
+        rcu_read_unlock();
+        if (length)
+            goto out;
+    }
+
+    length = -ERANGE;
+    if (len > SIMPLE_TRANSACTION_LIMIT) {
+        pr_err("SELinux: %s:  context size (%u) exceeds "
+               "payload max\n",
+               __func__, len);
         goto out;
+    }
 #else
     length = avc_has_perm(current_sid(), SECINITSID_SECURITY, SECCLASS_SECURITY, SECURITY__CHECK_CONTEXT, NULL);
     if (length)
@@ -277,7 +299,8 @@ static ssize_t my_write_access(struct file *file, char *buf, size_t size)
         goto out;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
-    if (ksu_adb_root_should_hide_context(scon) || ksu_adb_root_should_hide_context(tcon)) {
+    if (ksu_adb_root_should_hide_context(scon, strnlen(scon, size)) ||
+        ksu_adb_root_should_hide_context(tcon, strnlen(tcon, size))) {
         length = -EINVAL;
         goto out;
     }
@@ -294,15 +317,30 @@ static ssize_t my_write_access(struct file *file, char *buf, size_t size)
 
     security_compute_av_user_with_policy(backup_sepolicy, ssid, tsid, tclass, &avd);
 #elif defined(KSU_COMPAT_USE_SELINUX_STATE)
-    length = security_context_str_to_sid(&fake_state, scon, &ssid, GFP_KERNEL);
-    if (length)
-        goto out;
+    {
+        struct selinux_state state;
 
-    length = security_context_str_to_sid(&fake_state, tcon, &tsid, GFP_KERNEL);
-    if (length)
-        goto out;
-
-    security_compute_av_user(&fake_state, ssid, tsid, tclass, &avd);
+        rcu_read_lock();
+        state = fake_state;
+        state.ss = rcu_dereference_raw(fake_state.ss);
+        if (!state.initialized || !state.ss) {
+            rcu_read_unlock();
+            length = -EAGAIN;
+            goto out;
+        }
+        length = security_context_str_to_sid(&state, scon, &ssid, GFP_ATOMIC);
+        if (length) {
+            rcu_read_unlock();
+            goto out;
+        }
+        length = security_context_str_to_sid(&state, tcon, &tsid, GFP_ATOMIC);
+        if (length) {
+            rcu_read_unlock();
+            goto out;
+        }
+        security_compute_av_user(&state, ssid, tsid, tclass, &avd);
+        rcu_read_unlock();
+    }
 #else
     length = ksu_security_context_str_to_sid(scon, &ssid, GFP_KERNEL);
     if (length)
@@ -356,7 +394,10 @@ int __nocfi ksu_handle_selinux_setprocattr(struct task_struct *p, char *name, vo
         goto call_orig;
     }
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 9, 0)
-    if (ksu_adb_root_should_hide_context(str)) {
+    if (!value || ZERO_OR_NULL_PTR(value) || size == 0) {
+        goto call_orig;
+    }
+    if (ksu_adb_root_should_hide_context(str, size)) {
         return -EINVAL;
     }
 #endif
@@ -381,7 +422,19 @@ int __nocfi ksu_handle_selinux_setprocattr(struct task_struct *p, char *name, vo
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
         error = security_context_to_sid_with_policy(backup_sepolicy, str, size, &sid, SECSID_NULL, GFP_KERNEL);
 #elif defined(KSU_COMPAT_USE_SELINUX_STATE)
-        error = security_context_to_sid(&fake_state, str, size, &sid, GFP_KERNEL);
+        {
+            struct selinux_state state;
+
+            rcu_read_lock();
+            state = fake_state;
+            state.ss = rcu_dereference_raw(fake_state.ss);
+            if (!state.initialized || !state.ss) {
+                rcu_read_unlock();
+                return -EAGAIN;
+            }
+            error = security_context_to_sid(&state, str, size, &sid, GFP_ATOMIC);
+            rcu_read_unlock();
+        }
 #else
         error = ksu_security_context_to_sid(str, size, &sid, GFP_KERNEL);
 #endif
@@ -402,6 +455,7 @@ call_orig:
 
 typedef int (*sel_open_handle_status_fn)(struct inode *inode, struct file *filp);
 static sel_open_handle_status_fn orig_sel_open_handle_status, *sel_open_handle_status_slot;
+static bool sel_open_handle_status_hooked;
 static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 {
     if (likely(ksu_get_uid_t(current_uid()) >= 10000 && ksu_selinux_hide_enabled)) {
@@ -432,7 +486,7 @@ static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 
 static void hook_selinux_status_open()
 {
-    if (orig_sel_open_handle_status)
+    if (sel_open_handle_status_hooked)
         return;
     if (!sel_open_handle_status_slot) {
 #ifdef CONFIG_KALLSYMS_ALL
@@ -454,6 +508,8 @@ static void hook_selinux_status_open()
         pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\n", ret);
         sel_open_handle_status_slot = NULL;
         orig_sel_open_handle_status = NULL;
+    } else {
+        sel_open_handle_status_hooked = true;
     }
 }
 
@@ -462,6 +518,14 @@ extern void ksu_unregister_setprocattr_lsm_hook();
 static void ksu_selinux_hide_unhook()
 {
     int ret;
+    if (sel_open_handle_status_hooked && orig_sel_open_handle_status && sel_open_handle_status_slot) {
+        ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
+                             sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
+        sel_open_handle_status_hooked = false;
+        if (ret) {
+            pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
+        }
+    }
     if (orig_context_write) {
         ret =
             ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
@@ -521,10 +585,6 @@ static int ksu_selinux_hide_enable()
     }
 #endif
 
-#ifndef KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE
-    hook_selinux_status_open();
-#endif
-
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 
 #ifdef CONFIG_KALLSYMS_ALL
@@ -555,15 +615,16 @@ static int ksu_selinux_hide_enable()
 #endif
 
 #elif defined(KSU_COMPAT_USE_SELINUX_STATE)
-    fake_state.initialized = true;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
     fake_state.policy = backup_sepolicy;
+    fake_state.initialized = true;
 #else
-    fake_state.ss = kzalloc(sizeof(*fake_state.ss), GFP_KERNEL);
-    if (!fake_state.ss) {
+    struct selinux_ss *new_ss = kzalloc(sizeof(*new_ss), GFP_KERNEL);
+    if (!new_ss) {
         pr_err("selinux_hide: failed alloc selinux_ss!\n");
         return -ENOMEM;
     }
+    rwlock_init(&new_ss->policy_rwlock);
 
     // In normal android
     // Only set selinux policy once
@@ -571,20 +632,17 @@ static int ksu_selinux_hide_enable()
     //
     // We manually reset latest_granting to 1, or will cause we may put an abnormal latest_granting to avdSeqNoeqNo
     // Because there will be called in any time, and i am too lazy move it to before apply_kernelsu_rules :)
-    fake_state.ss->latest_granting = 1;
+    new_ss->latest_granting = 1;
 
     // Replace policydb/sidtab with ourselves
-    memcpy(&fake_state.ss->policydb, backup_policydb, sizeof(struct policydb));
+    memcpy(&new_ss->policydb, backup_policydb, sizeof(struct policydb));
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0) || defined(KSU_COMPAT_SIDTAB_AS_REFERENCE)
-    fake_state.ss->sidtab = backup_sidtab;
+    new_ss->sidtab = backup_sidtab;
 #else
-    memcpy(&fake_state.ss->sidtab, backup_sidtab, sizeof(struct sidtab));
-    kfree(backup_sidtab);
-    backup_sidtab = NULL;
+    memcpy(&new_ss->sidtab, backup_sidtab, sizeof(struct sidtab));
 #endif
-    kfree(backup_policydb);
-
-    backup_policydb = NULL;
+    rcu_assign_pointer(fake_state.ss, new_ss);
+    fake_state.initialized = true;
 #endif // #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
 
 #endif // #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
@@ -599,8 +657,10 @@ static int ksu_selinux_hide_enable()
 #endif
     if (!selinux_write_op) {
         pr_err("selinux_hide: no write_op found!\n");
-        return -ENOSYS;
+        goto unhook;
     }
+
+    hook_selinux_status_open();
 
     context_write = &selinux_write_op[SEL_CONTEXT];
     pr_info("selinux_hide: context_write: 0x%lx [%pSb]\n", (unsigned long)*context_write, *context_write);
@@ -668,12 +728,30 @@ out:
 
 #endif // #ifndef KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE
 
+    /* Drop backup copies only once all hooks are installed so unhook fallback keeps them. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) && defined(KSU_COMPAT_USE_SELINUX_STATE) &&                          \
+    !defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0) && !defined(KSU_COMPAT_SIDTAB_AS_REFERENCE)
+    kfree(backup_sidtab);
+    backup_sidtab = NULL;
+#endif
+    kfree(backup_policydb);
+    backup_policydb = NULL;
+#endif
+
     return 0;
 
 #ifndef KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE
 unhook:
 #endif
     ksu_selinux_hide_unhook();
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) && defined(KSU_COMPAT_USE_SELINUX_STATE) &&                          \
+    !defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
+    fake_state.initialized = false;
+    rcu_assign_pointer(fake_state.ss, NULL);
+    synchronize_rcu();
+    kfree(new_ss);
+#endif
     return -ENOSYS;
 }
 
@@ -681,28 +759,37 @@ static void ksu_selinux_hide_disable(void)
 {
     pr_info("selinux_hide: exit selinux hide\n");
 
+    ksu_selinux_hide_unhook();
+    synchronize_rcu();
+
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) && defined(KSU_COMPAT_USE_SELINUX_STATE) &&                          \
     !defined(KSU_COMPAT_HAS_SELINUX_POLICY_STRUCT)
-    backup_policydb = kzalloc(sizeof(*backup_policydb), GFP_KERNEL);
-    if (backup_policydb)
-        memcpy(backup_policydb, &fake_state.ss->policydb, sizeof(struct policydb));
-    else
-        pr_err("selinux_hide: failed alloc backup_policydb\n");
+    {
+        struct selinux_ss *old_ss = rcu_dereference_protected(fake_state.ss, lockdep_is_held(&selinux_hide_mutex));
 
-    // 5.0+ backup_sidtab share memory with fake_state, so we doesn't replace to NULL in lifetime
+        fake_state.initialized = false;
+        rcu_assign_pointer(fake_state.ss, NULL);
+        synchronize_rcu();
+
+        if (old_ss) {
+            backup_policydb = kzalloc(sizeof(*backup_policydb), GFP_KERNEL);
+            if (backup_policydb)
+                memcpy(backup_policydb, &old_ss->policydb, sizeof(struct policydb));
+            else
+                pr_err("selinux_hide: failed alloc backup_policydb\n");
+
+            // 5.0+ backup_sidtab share memory with fake_state, so we doesn't replace to NULL in lifetime
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0) && !defined(KSU_COMPAT_SIDTAB_AS_REFERENCE)
-    backup_sidtab = kzalloc(sizeof(*backup_sidtab), GFP_KERNEL);
-    if (backup_sidtab)
-        memcpy(backup_sidtab, &fake_state.ss->sidtab, sizeof(struct sidtab));
-    else
-        pr_err("selinux_hide: failed alloc backup_sidtab\n");
+            backup_sidtab = kzalloc(sizeof(*backup_sidtab), GFP_KERNEL);
+            if (backup_sidtab)
+                memcpy(backup_sidtab, &old_ss->sidtab, sizeof(struct sidtab));
+            else
+                pr_err("selinux_hide: failed alloc backup_sidtab\n");
 #endif
-    kfree(fake_state.ss);
-    fake_state.ss = NULL;
-
+            kfree(old_ss);
+        }
+    }
 #endif
-
-    ksu_selinux_hide_unhook();
 }
 
 static int selinux_hide_feature_get(u64 *value)
@@ -794,6 +881,9 @@ void __exit ksu_selinux_hide_exit(void)
     if (ksu_selinux_hide_running) {
         ksu_selinux_hide_disable();
         ksu_selinux_hide_running = false;
+    } else {
+        ksu_selinux_hide_unhook();
+        synchronize_rcu();
     }
     mutex_unlock(&selinux_hide_mutex);
     ksu_unregister_feature_handler(KSU_FEATURE_SELINUX_HIDE);

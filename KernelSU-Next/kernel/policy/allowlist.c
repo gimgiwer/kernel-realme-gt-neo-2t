@@ -11,6 +11,7 @@
 #include <linux/list.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/version.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
@@ -47,22 +48,50 @@ static struct non_root_profile default_non_root_profile;
 static int allow_list_arr[PAGE_SIZE / sizeof(int)] __read_mostly
 	__aligned(PAGE_SIZE);
 static int allow_list_pointer __read_mostly = 0;
+static DEFINE_SPINLOCK(allow_list_arr_lock);
+
+static void add_uid_to_arr(uid_t uid)
+{
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&allow_list_arr_lock, flags);
+	for (i = 0; i < allow_list_pointer; i++) {
+		if (allow_list_arr[i] == (int)uid) {
+			spin_unlock_irqrestore(&allow_list_arr_lock, flags);
+			return;
+		}
+	}
+	if (allow_list_pointer >= ARRAY_SIZE(allow_list_arr)) {
+		spin_unlock_irqrestore(&allow_list_arr_lock, flags);
+		pr_err("too many apps registered\n");
+		WARN_ON(1);
+		return;
+	}
+	allow_list_arr[allow_list_pointer++] = uid;
+	spin_unlock_irqrestore(&allow_list_arr_lock, flags);
+}
 
 static void remove_uid_from_arr(uid_t uid)
 {
-    int i;
-    for (i = 0; i < allow_list_pointer; i++) {
-        if (allow_list_arr[i] == uid) {
-            int remaining = allow_list_pointer - 1 - i;
-            if (remaining > 0) {
-                memmove(&allow_list_arr[i], &allow_list_arr[i + 1],
-                        remaining * sizeof(allow_list_arr[0]));
-            }
-            allow_list_pointer--;
-            allow_list_arr[allow_list_pointer] = -1;
-            return;
-        }
-    }
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&allow_list_arr_lock, flags);
+	for (i = 0; i < allow_list_pointer; ) {
+		if (allow_list_arr[i] == (int)uid) {
+			int remaining = allow_list_pointer - 1 - i;
+			if (remaining > 0) {
+				memmove(&allow_list_arr[i], &allow_list_arr[i + 1],
+					remaining * sizeof(allow_list_arr[0]));
+			}
+			allow_list_pointer--;
+			allow_list_arr[allow_list_pointer] = -1;
+			continue;
+		}
+		i++;
+	}
+	spin_unlock_irqrestore(&allow_list_arr_lock, flags);
 }
 
 static void init_default_profiles()
@@ -284,16 +313,7 @@ out:
                 ~(1 << (profile->current_uid % BITS_PER_BYTE));
     } else {
         if (profile->allow_su) {
-            /*
-             * 1024 apps with uid higher than BITMAP_UID_MAX
-             * registered to request superuser?
-             */
-            if (allow_list_pointer >= ARRAY_SIZE(allow_list_arr)) {
-                pr_err("too many apps registered\n");
-                WARN_ON(1);
-            } else {
-                allow_list_arr[allow_list_pointer++] = profile->current_uid;
-            }
+            add_uid_to_arr(profile->current_uid);
         } else {
             remove_uid_from_arr(profile->current_uid);
         }
@@ -351,10 +371,18 @@ bool __ksu_is_allow_uid(uid_t uid)
 		return !!(allow_list_bitmap[uid / BITS_PER_BYTE] &
 				(1 << (uid % BITS_PER_BYTE)));
 	} else {
+		unsigned long flags;
+		bool allowed = false;
+
+		spin_lock_irqsave(&allow_list_arr_lock, flags);
 		for (i = 0; i < allow_list_pointer; i++) {
-			if (allow_list_arr[i] == uid)
-				return true;
+			if (allow_list_arr[i] == (int)uid) {
+				allowed = true;
+				break;
+			}
 		}
+		spin_unlock_irqrestore(&allow_list_arr_lock, flags);
+		return allowed;
 	}
 
 	return false;

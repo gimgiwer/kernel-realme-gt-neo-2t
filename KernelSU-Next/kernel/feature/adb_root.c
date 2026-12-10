@@ -8,6 +8,8 @@
 #include <linux/ptrace.h>
 #include <linux/static_key.h>
 #include <linux/slab.h>
+#include <linux/cred.h>
+#include <linux/user_namespace.h>
 
 #include "adb_root.h"
 #include "arch.h"
@@ -20,9 +22,8 @@ DEFINE_STATIC_KEY_FALSE(ksu_adb_root);
 
 static long is_exec_adbd(const char __user *filename_user)
 {
-    static const char kAdbd[] = "/adbd";
+    static const char kAdbd[] = "/apex/com.android.adbd/bin/adbd";
     static const size_t kAdbdLen = sizeof(kAdbd) - 1;
-    // should be bigger than `/apex/com.android.adbd/bin/adbd`
     char buf[40];
     char __user *fn;
     long ret;
@@ -35,8 +36,7 @@ static long is_exec_adbd(const char __user *filename_user)
         return ret;
     }
 
-    // strncpy_from_user may copy `sizeof(buf)` bytes
-    if (ret < kAdbdLen || ret >= sizeof(buf) || memcmp(buf + ret - kAdbdLen, kAdbd, kAdbdLen + 1) != 0) {
+    if (ret != kAdbdLen || memcmp(buf, kAdbd, kAdbdLen + 1) != 0) {
         return 0;
     }
 
@@ -68,6 +68,7 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
     static const char kLdPreload[] = "LD_PRELOAD=/data/adb/ksu/lib/libadbroot.so";
     static const char kLdLibraryPath[] = "LD_LIBRARY_PATH=/data/adb/ksu/lib";
     static const size_t kReadEnvBatch = 16;
+    static const size_t kMaxEnvCount = 4096;
     static const size_t kPtrSize = sizeof(unsigned long);
     unsigned long stackp = user_stack_pointer(regs);
     unsigned long envp, ld_preload_p, ld_library_path_p;
@@ -92,6 +93,11 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
     }
 
     for (;;) {
+        if (env_count >= kMaxEnvCount) {
+            pr_err("envp count exceeds limit!\n");
+            ret = -E2BIG;
+            goto out_release_env_p;
+        }
         tmp_env_p2 = krealloc(tmp_env_p, (env_count + kReadEnvBatch + 2) * kPtrSize, GFP_KERNEL);
         if (tmp_env_p2 == NULL) {
             pr_err("alloc tmp env failed\n");
@@ -100,11 +106,6 @@ static long setup_ld_preload(struct pt_regs *regs, unsigned long *envp_p)
         }
         tmp_env_p = tmp_env_p2;
         ret = copy_from_user(&tmp_env_p[env_count], (const void __user *)(envp + env_count * kPtrSize), kReadEnvBatch * kPtrSize);
-        if (ret < 0) {
-            pr_warn("Access envp when adb_root_handle_execve failed: %ld\n", ret);
-            ret = -EFAULT;
-            goto out_release_env_p;
-        }
         size_t read_count = kReadEnvBatch * kPtrSize - ret;
         size_t max_new_env_count = read_count / kPtrSize, new_env_count = 0;
         bool meet_zero = false;
@@ -158,6 +159,11 @@ out_release_env_p:
 
 static long do_ksu_adb_root_handle_execve(const char __user *filename_user, struct pt_regs *regs, unsigned long *envp_p)
 {
+    if (current_user_ns() != &init_user_ns ||
+        (current_uid().val != 0 && !is_init(current_cred()))) {
+        return 0;
+    }
+
     if (likely(is_exec_adbd(filename_user) != 1)) {
         return 0;
     }
@@ -231,12 +237,13 @@ void __exit ksu_adb_root_exit(void)
     ksu_unregister_feature_handler(KSU_FEATURE_ADB_ROOT);
 }
 
-bool ksu_adb_root_should_hide_context(const char *context)
+bool ksu_adb_root_should_hide_context(const char *context, size_t len)
 {
-    if (!context) {
+    if (!context || ZERO_OR_NULL_PTR(context) || len == 0) {
         return false;
     }
 
-    return strstr(context, "adbroot") != NULL || strstr(context, "adbd") != NULL;
+    return strnstr(context, "adbroot", len) != NULL ||
+           strnstr(context, "adbd", len) != NULL;
 }
 

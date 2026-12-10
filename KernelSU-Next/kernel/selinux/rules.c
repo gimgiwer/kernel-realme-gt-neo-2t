@@ -6,13 +6,8 @@
 #include <linux/lockdep.h>
 #include <linux/slab.h>
 #include <linux/string.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 13, 0)
-#include <uapi/linux/sched/types.h>
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-#include <linux/sched/types.h>
-#else
 #include <linux/sched.h>
-#endif
+#include <linux/mutex.h>
 #include <linux/stop_machine.h>
 
 #include "uapi/selinux.h"
@@ -160,11 +155,65 @@ static inline rwlock_t *ksu_get_policy_rwlock(void) { extern rwlock_t policy_rwl
 static inline rwlock_t *ksu_get_policy_rwlock(void) { return NULL; }
 #endif
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0) || defined(KSU_COMPAT_HAS_BACKPORTED_CPUS_PTR)
-static inline const cpumask_t *ksu_get_current_cpumask_t() { return current->cpus_ptr; }
-#else
-static inline cpumask_t *ksu_get_current_cpumask_t() { return &current->cpus_allowed; }
-#endif
+static DEFINE_MUTEX(ksu_policydb_mutex);
+
+struct policydb_swap_args {
+	struct policydb *live_db;
+	struct policydb *new_db;
+	struct policydb old_db;
+};
+
+static int swap_policydb_fn(void *ptr)
+{
+	struct policydb_swap_args *args = (struct policydb_swap_args *)ptr;
+
+	memcpy(&args->old_db, args->live_db, sizeof(*args->live_db));
+	memcpy(args->live_db, args->new_db, sizeof(*args->live_db));
+	return 0;
+}
+
+/*
+ * Publish a mutated policydb clone under policy_rwlock (or stop_machine) so
+ * GFP_KERNEL/cond_resched rule builders never execute in atomic context.
+ * Caller must hold ksu_policydb_mutex; consumes new_db on success.
+ */
+static int ksu_publish_policydb(struct policydb *live_db, struct policydb *new_db,
+				const char *tag)
+{
+	struct policydb_swap_args *swap_args;
+	rwlock_t *lock;
+	int ret = 0;
+
+	swap_args = kzalloc(sizeof(*swap_args), GFP_KERNEL);
+	if (!swap_args)
+		return -ENOMEM;
+
+	/* Measure len unlocked because ksu_policydb_fixup_len uses vmalloc. */
+	ksu_policydb_fixup_len(new_db, tag);
+
+	swap_args->live_db = live_db;
+	swap_args->new_db = new_db;
+	lock = ksu_get_policy_rwlock();
+	if (lock) {
+		write_lock_irq(lock);
+		swap_policydb_fn(swap_args);
+		write_unlock_irq(lock);
+	} else {
+		ret = stop_machine(swap_policydb_fn, swap_args, NULL);
+		if (ret) {
+			kfree(swap_args);
+			return ret;
+		}
+	}
+
+	ksu_destroy_policydb(&swap_args->old_db);
+	kfree(swap_args);
+	kfree(new_db);
+
+	smp_mb();
+	reset_avc_cache();
+	return 0;
+}
 
 #endif // #ifndef SELINUX_POLICY_INSTEAD_SELINUX_SS
 
@@ -307,57 +356,38 @@ void apply_kernelsu_rules()
 out_unlock:
 	mutex_unlock(&selinux_state.policy_mutex);
 #else
+	struct policydb *new_db;
+	int ret;
 
-	cpumask_t old_mask;
+	mutex_lock(&ksu_policydb_mutex);
 	db = get_policydb();
-	rwlock_t *lock = ksu_get_policy_rwlock();
-	
-	if (!lock)
-		goto do_stop_machine;
+	if (!db) {
+		pr_err("apply_kernelsu_rules: policydb unavailable\n");
+		goto out_unlock;
+	}
 
-	/*
-	 * HACK: write_lock() is held with preempt enabled. DO NOT let the
-	 * task be migrated to any other CPU than the current CPU. And since
-	 * set_cpus_allowed_ptr() can sleep, use raw_smp_processor_id() to get
-	 * current CPU and bypass preemption checks.
-	 */
-	cpumask_copy(&old_mask, ksu_get_current_cpumask_t());
-	set_cpus_allowed_ptr(current, cpumask_of(raw_smp_processor_id()));
+	new_db = kzalloc(sizeof(*new_db), GFP_KERNEL);
+	if (!new_db)
+		goto out_unlock;
 
-	write_lock(lock);
-	preempt_enable();
+	ret = ksu_dup_policydb(db, new_db);
+	if (ret < 0) {
+		pr_err("apply_kernelsu_rules: dup policydb failed: %d\n", ret);
+		kfree(new_db);
+		goto out_unlock;
+	}
 
-    // we do this dance since both kernel and userspace can trigger this
-	if (likely(current && current->mm))
-		goto has_current_mm;
+	apply_kernelsu_rules_fn((void *)new_db);
 
-	apply_kernelsu_rules_fn((void *)db);
-	goto out_unlock;
-
-has_current_mm:
-	;
-
-    // HACK: raise priority of this to the heavens
-	int old_policy = current->policy;
-	struct sched_param old_param = { .sched_priority = current->rt_priority };
-	struct sched_param new_param = { .sched_priority = 50 };
-
-	sched_setscheduler_nocheck(current, 1, &new_param); // raise, fifo, 50
-	apply_kernelsu_rules_fn((void *)db);
-	sched_setscheduler_nocheck(current, old_policy, &old_param); // restore
+	ret = ksu_publish_policydb(db, new_db, "apply_kernelsu_rules");
+	if (ret) {
+		pr_err("apply_kernelsu_rules: publish policydb failed: %d\n", ret);
+		ksu_destroy_policydb(new_db);
+		kfree(new_db);
+	}
 
 out_unlock:
-	preempt_disable();
-	write_unlock(lock);
-	set_cpus_allowed_ptr(current, &old_mask);
-	goto out_flush;
-
-do_stop_machine:
-	stop_machine(apply_kernelsu_rules_fn, (void *)db, NULL);
-
-out_flush:
-	smp_mb();
-	reset_avc_cache();
+	mutex_unlock(&ksu_policydb_mutex);
 #endif
 }
 
@@ -740,23 +770,13 @@ out_free:
 }
 #else
 
-struct handle_sepolicy_args {
-	void *ctx_success_cmd_count;
-	void *ctx_payload;
-	u64 ctx_data_len;
-};
-
-static int handle_sepolicy_fn(void *data)
+static int apply_sepolicy_batch(struct policydb *db, const u8 *payload,
+				u64 data_len, int *out_success_count)
 {
 	struct sepol_batch_cursor cursor;
 	int ret = 0;
 	u32 cmd_index = 0;
 	int success_cmd_count = 0;
-
-	struct policydb *db = get_policydb();
-	struct handle_sepolicy_args *ctx = (struct handle_sepolicy_args *)data;
-	u8 *payload = (u8 *)ctx->ctx_payload;
-	u64 data_len = ctx->ctx_data_len;
 
 	cursor.cur = payload;
 	cursor.end = payload + (size_t)data_len;
@@ -770,45 +790,43 @@ static int handle_sepolicy_fn(void *data)
 		ret = sepol_read_cmd_header(&cursor, &header);
 		if (ret < 0) {
 			pr_err("sepol: failed to read cmd header #%u.\n", cmd_index);
-			goto out;
+			return ret;
 		}
 
 		expected_argc = sepol_expected_argc(header.cmd);
 		if (expected_argc < 0 || expected_argc > KSU_SEPOLICY_MAX_ARGS) {
-			ret = -EINVAL;
 			pr_err("sepol: invalid cmd header #%u.\n", cmd_index);
-			goto out;
+			return -EINVAL;
 		}
 
 		for (arg_index = 0; arg_index < (u32)expected_argc; arg_index++) {
 			ret = sepol_read_string(&cursor, &args[arg_index]);
 			if (ret < 0) {
 				pr_err("sepol: failed to read cmd #%u arg #%u.\n", cmd_index, arg_index);
-				goto out;
+				return ret;
 			}
 		}
 
 		ret = apply_one_sepolicy_cmd(db, &header, args);
 		if (ret < 0)
 			pr_err("sepol: cmd #%u failed, cmd=%u subcmd=%u.\n", cmd_index, header.cmd, header.subcmd);
-		else {
+		else
 			success_cmd_count++;
-		}
 
 		cmd_index++;
 	}
 
-out:
-	*(int *)(ctx->ctx_success_cmd_count) = success_cmd_count;
-	return ret;
+	*out_success_count = success_cmd_count;
+	return 0;
 }
 
 int handle_sepolicy(void __user *user_data, u64 data_len)
 {
 	u8 *payload;
+	struct policydb *live_db;
+	struct policydb *new_db;
 	int ret = 0;
 	int success_cmd_count = 0;
-	cpumask_t old_mask;
 
 	if (!user_data || !data_len)
 		return -EINVAL;
@@ -829,61 +847,43 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 		pr_info("SELinux permissive or disabled when handle policy!\n");
 	}
 
-	struct handle_sepolicy_args ctx = { 0 };
-	ctx.ctx_success_cmd_count = (void *)&success_cmd_count;
-	ctx.ctx_payload = (void *)payload;
-	ctx.ctx_data_len = (u64)data_len;
+	mutex_lock(&ksu_policydb_mutex);
+	live_db = get_policydb();
+	if (!live_db) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
 
-	rwlock_t *lock = ksu_get_policy_rwlock();
-	if (!lock)
-		goto do_stop_machine;
+	new_db = kzalloc(sizeof(*new_db), GFP_KERNEL);
+	if (!new_db) {
+		ret = -ENOMEM;
+		goto out_unlock;
+	}
 
-	/*
-	 * HACK: write_lock() is held with preempt enabled. DO NOT let the
-	 * task be migrated to any other CPU than the current CPU. And since
-	 * set_cpus_allowed_ptr() can sleep, use raw_smp_processor_id() to get
-	 * current CPU and bypass preemption checks.
-	 */
-	cpumask_copy(&old_mask, ksu_get_current_cpumask_t());
-	set_cpus_allowed_ptr(current, cpumask_of(raw_smp_processor_id()));
+	ret = ksu_dup_policydb(live_db, new_db);
+	if (ret < 0) {
+		kfree(new_db);
+		goto out_unlock;
+	}
 
-	write_lock(lock);
-	preempt_enable();
+	ret = apply_sepolicy_batch(new_db, payload, data_len, &success_cmd_count);
+	if (ret) {
+		ksu_destroy_policydb(new_db);
+		kfree(new_db);
+		goto out_unlock;
+	}
 
-	if (likely(current && current->mm))
-		goto has_current_mm;
+	ret = ksu_publish_policydb(live_db, new_db, "handle_sepolicy");
+	if (ret) {
+		ksu_destroy_policydb(new_db);
+		kfree(new_db);
+		goto out_unlock;
+	}
 
-	ret = handle_sepolicy_fn((void *)&ctx);
-	goto out_unlock;
-
-has_current_mm:
-	;
-
-	int old_policy = current->policy;
-	struct sched_param old_param = { .sched_priority = current->rt_priority };
-	struct sched_param new_param = { .sched_priority = 50 };
-
-	sched_setscheduler_nocheck(current, 1, &new_param);
-	ret = handle_sepolicy_fn((void *)&ctx);
-	sched_setscheduler_nocheck(current, old_policy, &old_param);
-
-out_unlock:
-	preempt_disable();
-	write_unlock(lock);
-	set_cpus_allowed_ptr(current, &old_mask);
-	goto out_done;
-
-do_stop_machine:
-	ret = stop_machine(handle_sepolicy_fn, (void *)&ctx, NULL);
-
-out_done:
-	if (ret)
-		goto out_free;
-
-	smp_mb();
-	reset_avc_cache();
 	ret = success_cmd_count;
 
+out_unlock:
+	mutex_unlock(&ksu_policydb_mutex);
 out_free:
 	kvfree(payload);
 

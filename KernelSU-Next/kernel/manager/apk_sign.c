@@ -74,22 +74,36 @@ static int ksu_sha256(const unsigned char *data, unsigned int datalen,
 static bool check_block(struct file *fp, u32 *size4, loff_t *pos, u32 *offset,
 			unsigned expected_size, const char *expected_sha256)
 {
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // signer-sequence length
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // signer length
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // signed data length
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // signer-sequence length
+		return false;
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // signer length
+		return false;
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // signed data length
+		return false;
 
+	if (*offset > U32_MAX - 0x4 * 3)
+		return false;
 	*offset += 0x4 * 3;
 
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // digests-sequence length
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // digests-sequence length
+		return false;
 
+	if (*size4 > U32_MAX - (*offset + 0x4))
+		return false;
 	*pos += *size4;
 	*offset += 0x4 + *size4;
 
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // certificates length
-	ksu_kernel_read_compat(fp, size4, 0x4, pos); // certificate length
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // certificates length
+		return false;
+	if (ksu_kernel_read_compat(fp, size4, 0x4, pos) != 0x4) // certificate length
+		return false;
+	if (*offset > U32_MAX - 0x4 * 2)
+		return false;
 	*offset += 0x4 * 2;
 
 	if (*size4 == expected_size) {
+		if (*size4 > U32_MAX - *offset)
+			return false;
 		*offset += *size4;
 
 #define CERT_MAX_LENGTH 1024
@@ -98,7 +112,8 @@ static bool check_block(struct file *fp, u32 *size4, loff_t *pos, u32 *offset,
 			pr_info("cert length overlimit\n");
 			return false;
 		}
-		ksu_kernel_read_compat(fp, cert, *size4, pos);
+		if (ksu_kernel_read_compat(fp, cert, *size4, pos) != *size4)
+			return false;
 		unsigned char digest[SHA256_DIGEST_SIZE];
 		if (ksu_sha256(cert, *size4, digest) < 0 ) {
 			pr_info("sha256 error\n");
@@ -256,10 +271,14 @@ static __always_inline bool check_v2_signature(char *path,
 		long eocd_found = 0;
 
 		file_size = generic_file_llseek(fp, 0, SEEK_END);
+		if (file_size <= 0)
+			goto clean;
 		search_size = max_comment_size + eocd_min_size;
 		if (search_size > file_size) {
 			search_size = file_size;
 		}
+		if (search_size < eocd_min_size)
+			goto clean;
 
 		eocd_buffer = kvmalloc(search_size, GFP_KERNEL);
 		if (!eocd_buffer) {
@@ -268,7 +287,10 @@ static __always_inline bool check_v2_signature(char *path,
 		}
 
 		pos = file_size - search_size;
-		ksu_kernel_read_compat(fp, eocd_buffer, search_size, &pos);
+		if (ksu_kernel_read_compat(fp, eocd_buffer, search_size, &pos) != search_size) {
+			kvfree(eocd_buffer);
+			goto clean;
+		}
 
 		if (search_size >= eocd_min_size) {
 			long j;
@@ -294,53 +316,99 @@ static __always_inline bool check_v2_signature(char *path,
 			pr_info("error: cannot find eocd\n");
 			goto clean;
 		}
-	}
 
-	pos += 16; // skip 4 bytes signature + 12 bytes
-	// offset
-	ksu_kernel_read_compat(fp, &size4, 0x4, &pos);
-	pos = size4 - 0x18;
+		pos += 16; // skip 4 bytes signature + 12 bytes
+		// offset
+		if (ksu_kernel_read_compat(fp, &size4, 0x4, &pos) != 0x4)
+			goto clean;
+		if (size4 < 0x18 || size4 > file_size)
+			goto clean;
+		pos = size4 - 0x18;
 
-	ksu_kernel_read_compat(fp, &size8, 0x8, &pos);
-	ksu_kernel_read_compat(fp, buffer, 0x10, &pos);
-	if (strcmp((char *)buffer, "APK Sig Block 42")) {
-		goto clean;
-	}
-
-	pos = size4 - (size8 + 0x8);
-	ksu_kernel_read_compat(fp, &size_of_block, 0x8, &pos);
-	if (size_of_block != size8) {
-		goto clean;
-	}
-
-	int loop_count = 0;
-	while (loop_count++ < 10) {
-		uint32_t id;
-		uint32_t offset;
-		ksu_kernel_read_compat(fp, &size8, 0x8,
-					&pos); // sequence length
-		if (size8 == size_of_block) {
-			break;
+		if (ksu_kernel_read_compat(fp, &size8, 0x8, &pos) != 0x8)
+			goto clean;
+		if (ksu_kernel_read_compat(fp, buffer, 0x10, &pos) != 0x10)
+			goto clean;
+		if (strcmp((char *)buffer, "APK Sig Block 42")) {
+			goto clean;
 		}
-		ksu_kernel_read_compat(fp, &id, 0x4, &pos); // id
-		offset = 4;
-		if (id == 0x7109871au) {
-			v2_signing_blocks++;
-			v2_signing_valid =
-				check_block(fp, &size4, &pos, &offset,
-						expected_size, expected_sha256);
-		} else if (id == 0xf05368c0u) {
-			// http://aospxref.com/android-14.0.0_r2/xref/frameworks/base/core/java/android/util/apk/ApkSignatureSchemeV3Verifier.java#73
-			v3_signing_exist = true;
-		} else if (id == 0x1b93ad61u) {
-			// http://aospxref.com/android-14.0.0_r2/xref/frameworks/base/core/java/android/util/apk/ApkSignatureSchemeV3Verifier.java#74
-			v3_1_signing_exist = true;
-		} else {
+
+		if (size8 < 0x18 || size8 > (u64)size4 - 0x8)
+			goto clean;
+		pos = size4 - (size8 + 0x8);
+		if (ksu_kernel_read_compat(fp, &size_of_block, 0x8, &pos) != 0x8)
+			goto clean;
+		if (size_of_block != size8) {
+			goto clean;
+		}
+
+		/*
+		 * Pairs occupy [pos, pairs_end); the trailing 8-byte block length
+		 * sits at pairs_end just before "APK Sig Block 42".
+		 */
+		loff_t pairs_end = (loff_t)size4 - 0x18;
+		bool block_consumed = false;
+		int entry_count = 0;
+
+		while (entry_count++ < 1024) {
+			loff_t pair_start = pos;
+			loff_t next_pair_pos;
+			uint32_t id;
+			uint32_t offset;
+
+			if (pair_start < 0 || pair_start > pairs_end) {
+				v2_signing_valid = false;
+				goto clean;
+			}
+			if (ksu_kernel_read_compat(fp, &size8, 0x8,
+						   &pos) != 0x8) {
+				v2_signing_valid = false;
+				goto clean;
+			}
+			if (pair_start == pairs_end) {
+				if (size8 != size_of_block) {
+					v2_signing_valid = false;
+					goto clean;
+				}
+				block_consumed = true;
+				break;
+			}
+			if (size8 < 4 || size8 > (u64)(pairs_end - pos)) {
+				v2_signing_valid = false;
+				goto clean;
+			}
+			next_pair_pos = pos + (loff_t)size8;
+			if (ksu_kernel_read_compat(fp, &id, 0x4, &pos) != 0x4) {
+				v2_signing_valid = false;
+				goto clean;
+			}
+			offset = 4;
+			if (id == 0x7109871au) {
+				v2_signing_blocks++;
+				v2_signing_valid =
+					check_block(fp, &size4, &pos, &offset,
+							expected_size, expected_sha256);
+				if (pos > next_pair_pos || offset > size8) {
+					v2_signing_valid = false;
+					goto clean;
+				}
+			} else if (id == 0xf05368c0u) {
+				// http://aospxref.com/android-14.0.0_r2/xref/frameworks/base/core/java/android/util/apk/ApkSignatureSchemeV3Verifier.java#73
+				v3_signing_exist = true;
+			} else if (id == 0x1b93ad61u) {
+				// http://aospxref.com/android-14.0.0_r2/xref/frameworks/base/core/java/android/util/apk/ApkSignatureSchemeV3Verifier.java#74
+				v3_1_signing_exist = true;
+			} else {
 #ifdef CONFIG_KSU_DEBUG
-			pr_info("Unknown id: 0x%08x\n", id);
+				pr_info("Unknown id: 0x%08x\n", id);
 #endif
+			}
+			pos = next_pair_pos;
 		}
-		pos += (size8 - offset);
+		if (!block_consumed) {
+			v2_signing_valid = false;
+			goto clean;
+		}
 	}
 
 	if (v2_signing_blocks != 1) {
@@ -399,8 +467,14 @@ module_param_cb(ksu_debug_manager_appid, &expected_size_ops,
 // /data/app/XXXXX/<PACKAGE_NAME>-YYY, which contains base.apk
 int get_pkg_from_apk_dir_path(char *pkg, const char *path)
 {
-	int len = strlen(path);
-	if (len >= KSU_MAX_PACKAGE_NAME || len < 1)
+	int len;
+
+	if (!path)
+		return -1;
+
+	/* Full /data/app/... directory path can exceed KSU_MAX_PACKAGE_NAME; check pkg_len below. */
+	len = strnlen(path, 4096);
+	if (len >= 4096 || len < 1)
 		return -1;
 
 	const char *last_slash = strrchr(path, '/');

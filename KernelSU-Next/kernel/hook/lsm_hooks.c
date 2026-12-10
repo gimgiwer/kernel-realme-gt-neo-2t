@@ -43,13 +43,19 @@ static int ksu_key_permission(key_ref_t key_ref, const struct cred *cred,
 
 static inline bool is_ksud_dentry(struct dentry *dentry)
 {
+	struct name_snapshot sname;
 	char path[128];
 	char *buf;
+	bool match;
 
 	if (!dentry)
 		return false;
 
-	if (strcmp(dentry->d_name.name, "ksud"))
+	/* Snapshot name so concurrent rename in file_permission() cannot free qstr. */
+	take_dentry_name_snapshot(&sname, dentry);
+	match = !strcmp(sname.name, "ksud");
+	release_dentry_name_snapshot(&sname);
+	if (!match)
 		return false;
 
 	buf = dentry_path_raw(dentry, path, sizeof(path));
@@ -61,13 +67,18 @@ static inline bool is_ksud_dentry(struct dentry *dentry)
 
 static inline bool is_ksud_protected_dir(struct dentry *dentry)
 {
+	struct name_snapshot sname;
 	char path[128];
 	char *buf;
+	bool match;
 
 	if (!dentry)
 		return false;
 
-	if (strcmp(dentry->d_name.name, "adb") && strcmp(dentry->d_name.name, "ksu"))
+	take_dentry_name_snapshot(&sname, dentry);
+	match = !strcmp(sname.name, "adb") || !strcmp(sname.name, "ksu");
+	release_dentry_name_snapshot(&sname);
+	if (!match)
 		return false;
 
 	buf = dentry_path_raw(dentry, path, sizeof(path));
@@ -257,27 +268,11 @@ static int ksu_task_fix_setuid(struct cred *new, const struct cred *old,
 				    (uid_t)new_uid.val);
 }
 
-#ifndef DEVPTS_SUPER_MAGIC
-#define DEVPTS_SUPER_MAGIC	0x1cd1
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
-static int ksu_inode_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
-#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 12, 0)
-static int ksu_inode_permission(struct user_namespace *mnt_userns, struct inode *inode, int mask)
-#else
-static int ksu_inode_permission(struct inode *inode, int mask)
-#endif
-{
-	return 0;
-}
-
 static struct security_hook_list ksu_hooks[] = {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0) ||                           \
 	defined(CONFIG_IS_HW_HISI) || defined(CONFIG_KSU_ALLOWLIST_WORKAROUND)
 	LSM_HOOK_INIT(key_permission, ksu_key_permission),
 #endif
-	LSM_HOOK_INIT(inode_permission, ksu_inode_permission),
 	LSM_HOOK_INIT(inode_rename, ksu_inode_rename),
 	LSM_HOOK_INIT(inode_unlink, ksu_inode_unlink),
 	LSM_HOOK_INIT(inode_rmdir, ksu_inode_rmdir),

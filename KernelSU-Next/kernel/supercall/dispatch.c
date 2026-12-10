@@ -197,8 +197,7 @@ static int do_new_get_allow_list_common(void __user *arg, bool allow)
 	}
 
     if (cmd.count) {
-        // kmalloc_array safely checks for mathematical overflows before allocating
-		arr = kmalloc_array(cmd.count, sizeof(int), GFP_KERNEL);
+        arr = kvmalloc_array(cmd.count, sizeof(int), GFP_KERNEL);
         if (!arr) {
             return -ENOMEM;
         }
@@ -226,9 +225,7 @@ static int do_new_get_allow_list_common(void __user *arg, bool allow)
     }
 
 out:
-    if (arr) {
-        kfree(arr);
-    }
+    kvfree(arr);
     return err;
 }
 
@@ -277,9 +274,7 @@ static int do_get_allow_list_common(void __user *arg, bool allow)
     }
 
 out:
-    if (arr) {
-        kfree(arr);
-    }
+    kvfree(arr);
     return err;
 }
 
@@ -718,42 +713,50 @@ static int add_try_umount(void __user *arg)
 			return 0;
 		}
 		
-		// WARNING! this is straight up pointerwalking.
-		// this way we dont need to redefine the ioctl defs.
-		// this also avoids us needing to kmalloc
-		// userspace have to send pointer to memory (malloc/alloca) or pointer to a VLA.
 		case KSU_UMOUNT_GETLIST: {
 			size_t total_size = 0;
-			void *user_buf;
+			char *kbuf, *p;
 
 			if (!cmd.arg)
 				return -EFAULT;
 
 			down_read(&mount_list_lock);
 			list_for_each_entry(entry, &mount_list, list) {
-				total_size += strlen(entry->umountable) + 1;
-			}
-
-			if (total_size && !access_ok(VERIFY_WRITE, (void __user *)cmd.arg, total_size)) {
-				up_read(&mount_list_lock);
-				return -EFAULT;
-			}
-
-			user_buf = (void *)cmd.arg;
-
-			list_for_each_entry(entry, &mount_list, list) {
-				pr_info("cmd_add_try_umount: entry: %s\n", entry->umountable);
-			
-				if (copy_to_user(user_buf, entry->umountable, strlen(entry->umountable) + 1 )) {
+				size_t len = strlen(entry->umountable) + 1;
+				if (len > SIZE_MAX - total_size ||
+				    total_size + len > KMALLOC_MAX_SIZE) {
 					up_read(&mount_list_lock);
-					return -EFAULT;
+					return -E2BIG;
 				}
-				
-				// walk it! +1 for null terminator
-				user_buf = (char *)user_buf + strlen(entry->umountable) + 1;
+				total_size += len;
+			}
+
+			if (!total_size) {
+				up_read(&mount_list_lock);
+				return 0;
+			}
+
+			kbuf = kvmalloc(total_size, GFP_KERNEL);
+			if (!kbuf) {
+				up_read(&mount_list_lock);
+				return -ENOMEM;
+			}
+
+			p = kbuf;
+			list_for_each_entry(entry, &mount_list, list) {
+				size_t len = strlen(entry->umountable) + 1;
+				memcpy(p, entry->umountable, len);
+				p += len;
 			}
 			up_read(&mount_list_lock);
 
+			/* Copy outside mount_list_lock to avoid user page faults under the rwsem. */
+			if (copy_to_user((void __user *)cmd.arg, kbuf, total_size)) {
+				kvfree(kbuf);
+				return -EFAULT;
+			}
+
+			kvfree(kbuf);
 			return 0;
 		}
 

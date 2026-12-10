@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/namei.h>
 #include <linux/cred.h>
+#include <linux/spinlock.h>
 
 #include "policy/allowlist.h"
 #include "apk_sign.h"
@@ -116,6 +117,11 @@ static bool maybe_manager_apk_dir(const char *path)
 #endif
 }
 
+struct apk_candidates {
+	char paths[2][DATA_PATH_LEN];
+	int count;
+};
+
 extern bool is_manager_apk(char *path);
 FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
 							int namelen, loff_t off, u64 ino,
@@ -123,9 +129,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
 {
 	struct my_dir_context *my_ctx =
 		container_of(ctx, struct my_dir_context, ctx);
-
-	// we put the apk path we collected here
-	char *candidate_path = (char *)my_ctx->private_data;
+	struct apk_candidates *cands;
 
 	char dirpath[DATA_PATH_LEN];
 
@@ -133,6 +137,8 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
 		pr_err("Invalid context\n");
 		return FILLDIR_ACTOR_STOP;
 	}
+
+	cands = (struct apk_candidates *)my_ctx->private_data;
 
 	if (!strncmp(name, "..", namelen) || !strncmp(name, ".", namelen))
 		return FILLDIR_ACTOR_CONTINUE; // Skip "." and ".."
@@ -164,15 +170,16 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
 		return FILLDIR_ACTOR_CONTINUE;
 	}
 
-	// now put this on candidate_path
-	if (d_type == DT_REG && ((namelen == 8 && !memcmp(name, "base.apk", 8)) ||
-				 (namelen == 12 && !memcmp(name, "KernelSU.apk", 12)))) {
-		if (maybe_manager_apk_dir(my_ctx->parent_dir)) {
-			snprintf(candidate_path, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen, name);
-			strscpy(cached_manager_apk_path, candidate_path, sizeof(cached_manager_apk_path));
+	/* Collect all candidate APKs in this directory; signature check runs after iterate_dir(). */
+	if ((d_type == DT_REG || d_type == DT_UNKNOWN) &&
+	    ((namelen == 8 && !memcmp(name, "base.apk", 8)) ||
+	     (namelen == 12 && !memcmp(name, "KernelSU.apk", 12)))) {
+		if (cands && cands->count < ARRAY_SIZE(cands->paths) &&
+		    maybe_manager_apk_dir(my_ctx->parent_dir)) {
+			if (snprintf(cands->paths[cands->count], DATA_PATH_LEN,
+				     "%s/%.*s", my_ctx->parent_dir, namelen, name) < DATA_PATH_LEN)
+				cands->count++;
 		}
-		// As soon as we met the base.apk, we can stop
-		return FILLDIR_ACTOR_STOP;
 	}
 
 	return FILLDIR_ACTOR_CONTINUE;
@@ -192,9 +199,7 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
 	data.depth = depth;
 	list_add_tail(&data.list, &data_path_list);
 
-	// we put the apk path we collected here
-	char candidate_path[DATA_PATH_LEN];
-	candidate_path[0] = 0;
+	struct apk_candidates candidates;
 
 	for (i = depth; i >= 0; i--) {
 		struct data_path *pos, *n;
@@ -205,7 +210,7 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
 			struct my_dir_context ctx = { .ctx.actor = my_actor,
 										.data_path_list = &data_path_list,
 										.parent_dir = pos->dirpath,
-										.private_data = candidate_path,
+										.private_data = &candidates,
 										.depth = pos->depth };
 			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_NOFOLLOW | O_NOATIME | O_DIRECTORY);
 			if (IS_ERR(file)) {
@@ -231,21 +236,23 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
 				goto skip_iterate;
 			}
 
-			candidate_path[0] = 0;
+			candidates.count = 0;
 			iterate_dir(file, &ctx.ctx);
 			filp_close(file, NULL);
 
-			if (!candidate_path[0])
-				goto skip_iterate;
+			for (int c = 0; c < candidates.count; c++) {
+				bool is_manager = is_manager_apk(candidates.paths[c]);
+				pr_info("Found manager base.apk at path: %s, is_manager: %d\n",
+					candidates.paths[c], is_manager);
 
-			bool is_manager = is_manager_apk(candidate_path);
-			pr_info("Found manager base.apk at path: %s, is_manager: %d\n", candidate_path, is_manager);
-
-			if (unlikely(!is_manager))
-				goto skip_iterate;
-
-			stop = 1;
-			crown_manager(candidate_path, uid_data);
+				if (is_manager) {
+					strscpy(cached_manager_apk_path, candidates.paths[c],
+						sizeof(cached_manager_apk_path));
+					stop = 1;
+					crown_manager(candidates.paths[c], uid_data);
+					break;
+				}
+			}
 
 		skip_iterate:
 			list_del(&pos->list);
@@ -304,6 +311,7 @@ struct ksu_throne_work_data {
 
 static struct ksu_throne_work_data throne_data;
 static DEFINE_MUTEX(throne_tracker_mutex);
+static DEFINE_SPINLOCK(throne_data_lock);
 
 static bool do_track_throne_core(bool prune_only)
 {
@@ -457,46 +465,64 @@ out:
 static void ksu_throne_work_fn(struct work_struct *work)
 {
 	struct ksu_throne_work_data *data = container_of(to_delayed_work(work), struct ksu_throne_work_data, dwork);
+	unsigned long flags;
+	bool prune_only;
 	bool success;
+	int retry_count = 0;
+	bool give_up = false;
+
+	spin_lock_irqsave(&throne_data_lock, flags);
+	prune_only = data->prune_only;
+	spin_unlock_irqrestore(&throne_data_lock, flags);
 
 	mutex_lock(&throne_tracker_mutex);
 
 	// Temporarily lend root credentials to the kworker
 	const struct cred *saved_cred = override_creds(ksu_cred);
 
-	success = do_track_throne_core(data->prune_only);
+	success = do_track_throne_core(prune_only);
 
 	revert_creds(saved_cred);
 	mutex_unlock(&throne_tracker_mutex);
 
+	spin_lock_irqsave(&throne_data_lock, flags);
 	if (!success && data->retries < 10) {
 		data->retries++;
-		pr_info("throne_tracker: retrying (%d/10) in 100ms...\n", data->retries);
-		// Reschedule exactly this work instance
+		retry_count = data->retries;
 		schedule_delayed_work(&data->dwork, msecs_to_jiffies(100));
 	} else {
-		if (!success) {
-			pr_warn("throne_tracker: giving up after 10 retries.\n");
-		}
-		data->retries = 0; // Resets for future triggers
+		if (!success)
+			give_up = true;
+		data->retries = 0;
 	}
+	spin_unlock_irqrestore(&throne_data_lock, flags);
+
+	if (retry_count)
+		pr_info("throne_tracker: retrying (%d/10) in 100ms...\n", retry_count);
+	else if (give_up)
+		pr_warn("throne_tracker: giving up after 10 retries.\n");
 }
 
 void track_throne(bool prune_only)
 {
 	static bool throne_tracker_first_run __read_mostly = true;
+	unsigned long flags;
 
 	// First scan must be synchronous to not break FDE/FBEv1 on older kernels
-	if (unlikely(throne_tracker_first_run)) {
+	if (unlikely(READ_ONCE(throne_tracker_first_run))) {
+		bool run_sync = false;
+
 		mutex_lock(&throne_tracker_mutex);
-		
-		const struct cred *saved_cred = override_creds(ksu_cred);
-		do_track_throne_core(prune_only);
-		revert_creds(saved_cred);
-		
+		if (throne_tracker_first_run) {
+			const struct cred *saved_cred = override_creds(ksu_cred);
+			do_track_throne_core(prune_only);
+			revert_creds(saved_cred);
+			WRITE_ONCE(throne_tracker_first_run, false);
+			run_sync = true;
+		}
 		mutex_unlock(&throne_tracker_mutex);
-		throne_tracker_first_run = false;
-		return;
+		if (run_sync)
+			return;
 	}
 
 	// Never flush/wait here: this is reachable from the pkg_observer
@@ -507,12 +533,12 @@ void track_throne(bool prune_only)
 	// Async cancel is sufficient: a mid-run worker finishes with the old
 	// prune_only, and the run queued below applies the new state (the
 	// worker's own retry reschedule is a no-op against pending work).
+	spin_lock_irqsave(&throne_data_lock, flags);
 	cancel_delayed_work(&throne_data.dwork);
-
-	// Update state and queue the new work
 	throne_data.prune_only = prune_only;
 	throne_data.retries = 0;
 	schedule_delayed_work(&throne_data.dwork, 0);
+	spin_unlock_irqrestore(&throne_data_lock, flags);
 }
 
 void __init ksu_throne_tracker_init(void)

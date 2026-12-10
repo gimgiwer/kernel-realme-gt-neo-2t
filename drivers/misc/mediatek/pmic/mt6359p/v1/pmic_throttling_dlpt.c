@@ -520,6 +520,7 @@ static DECLARE_WAIT_QUEUE_HEAD(bat_percent_notify_waiter);
 
 struct wakeup_source *bat_percent_notify_lock;
 static DEFINE_MUTEX(bat_percent_notify_mutex);
+static DEFINE_SPINLOCK(bat_percent_notify_spinlock);
 
 #define BPCB_NUM 16
 
@@ -530,11 +531,15 @@ int g_battery_percent_level_ext;
 #endif
 
 static unsigned int mtk_bat_percent_limit = 15;
+static struct notifier_block dlpt_nb = {0};
+int dlpt_psy_event(struct notifier_block *nb, unsigned long event, void *v);
 
 static int mtk_bat_percent_limit_set(const char *val,
 				     const struct kernel_param *kp)
 {
 	unsigned int v;
+	unsigned long flags;
+	bool wake = false;
 	int ret;
 
 	if (!val)
@@ -544,7 +549,26 @@ static int mtk_bat_percent_limit_set(const char *val,
 		return ret;
 	if (v > 95)
 		return -EINVAL;
-	*(unsigned int *)kp->arg = v;
+
+	spin_lock_irqsave(&bat_percent_notify_spinlock, flags);
+	WRITE_ONCE(*(unsigned int *)kp->arg, v);
+	if (v == 0 && g_battery_percent_level == BATTERY_PERCENT_LEVEL_1) {
+		g_battery_percent_level = BATTERY_PERCENT_LEVEL_0;
+		bat_percent_notify_flag = true;
+		wake = true;
+	}
+	spin_unlock_irqrestore(&bat_percent_notify_spinlock, flags);
+
+	if (wake) {
+		wake_up_interruptible(&bat_percent_notify_waiter);
+	} else if (v > 0) {
+		struct power_supply *psy = power_supply_get_by_name("battery");
+
+		if (psy) {
+			dlpt_psy_event(&dlpt_nb, PSY_EVENT_PROP_CHANGED, psy);
+			power_supply_put(psy);
+		}
+	}
 	return 0;
 }
 
@@ -576,8 +600,6 @@ struct battery_percent_callback_table bpcb_tb_ext[] = {
 	{NULL}, {NULL}, {NULL}, {NULL}, {NULL}, {NULL}, {NULL}, {NULL}
 };
 #endif
-
-static struct notifier_block dlpt_nb = {0};
 
 void register_battery_percent_notify(
 	void (*battery_percent_callback)(enum BATTERY_PERCENT_LEVEL_TAG),
@@ -693,33 +715,65 @@ int bat_percent_notify_handler(void *unused)
 	do {
 #ifdef BATTERY_PERCENT_NOTIFY_EXT
 		wait_event_interruptible(bat_percent_notify_waiter,
-				(bat_percent_notify_flag == true) ||
-				(bat_percent_notify_flag_ext == true));
+				READ_ONCE(bat_percent_notify_flag) ||
+				READ_ONCE(bat_percent_notify_flag_ext));
 #else
 		wait_event_interruptible(bat_percent_notify_waiter,
-					 (bat_percent_notify_flag == true));
+					 READ_ONCE(bat_percent_notify_flag));
 #endif
 
 		__pm_stay_awake(bat_percent_notify_lock);
 		mutex_lock(&bat_percent_notify_mutex);
 
-		if (bat_percent_notify_flag) {
-			exec_battery_percent_callback(g_battery_percent_level);
-			bat_percent_notify_flag = false;
-		}
+		/*
+		 * Snapshot state and clear flags before callbacks so concurrent
+		 * transitions (e.g. charger attach -> LEVEL_0) are never lost.
+		 */
+		for (;;) {
+			unsigned long flags;
+			int level = 0;
+			bool notify = false;
+#ifdef BATTERY_PERCENT_NOTIFY_EXT
+			int level_ext = 0;
+			bool notify_ext = false;
+#endif
 
-		PMICLOG("[%s] bat_per_level=%d\n", __func__,
-			g_battery_percent_level);
+			spin_lock_irqsave(&bat_percent_notify_spinlock, flags);
+			if (bat_percent_notify_flag) {
+				level = g_battery_percent_level;
+				bat_percent_notify_flag = false;
+				notify = true;
+			}
+#ifdef BATTERY_PERCENT_NOTIFY_EXT
+			if (bat_percent_notify_flag_ext) {
+				level_ext = g_battery_percent_level_ext;
+				bat_percent_notify_flag_ext = false;
+				notify_ext = true;
+			}
+#endif
+			spin_unlock_irqrestore(&bat_percent_notify_spinlock, flags);
+
+			if (!notify
+#ifdef BATTERY_PERCENT_NOTIFY_EXT
+			    && !notify_ext
+#endif
+			    )
+				break;
+
+			if (notify) {
+				exec_battery_percent_callback(level);
+				PMICLOG("[%s] bat_per_level=%d\n", __func__,
+					level);
+			}
 
 #ifdef BATTERY_PERCENT_NOTIFY_EXT
-		if (bat_percent_notify_flag_ext) {
-			exec_battery_percent_callback_ext(
-				g_battery_percent_level_ext);
-			bat_percent_notify_flag_ext = false;
-		}
-		PMICLOG("[%s] bat_per_level_ext=%d\n", __func__,
-			g_battery_percent_level_ext);
+			if (notify_ext) {
+				exec_battery_percent_callback_ext(level_ext);
+				PMICLOG("[%s] bat_per_level_ext=%d\n", __func__,
+					level_ext);
+			}
 #endif
+		}
 
 		mutex_unlock(&bat_percent_notify_mutex);
 		__pm_relax(bat_percent_notify_lock);
@@ -736,6 +790,10 @@ int dlpt_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 	int uisoc = -1, bat_status = -1;
 
 	if (strcmp(psy->desc->name, "battery") == 0) {
+		unsigned long flags;
+		unsigned int limit;
+		bool wake = false;
+
 		ret = power_supply_get_property(psy,
 			POWER_SUPPLY_PROP_CAPACITY, &val);
 		if (!ret)
@@ -746,24 +804,28 @@ int dlpt_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 		if (!ret)
 			bat_status = val.intval;
 
+		spin_lock_irqsave(&bat_percent_notify_spinlock, flags);
+		limit = mtk_bat_percent_limit;
+
 		/* Condition to enter throttling: soc <= mtk_bat_percent_limit and discharging */
 		if ((bat_status != POWER_SUPPLY_STATUS_CHARGING &&
 			bat_status != -1) &&
 			(g_battery_percent_level == BATTERY_PERCENT_LEVEL_0) &&
-			(uisoc > 0 && (unsigned int)uisoc <= mtk_bat_percent_limit)) {
+			(limit > 0 && uisoc > 0 && (unsigned int)uisoc <= limit)) {
 			g_battery_percent_level = BATTERY_PERCENT_LEVEL_1;
 			bat_percent_notify_flag = true;
-			wake_up_interruptible(&bat_percent_notify_waiter);
+			wake = true;
 			PMICLOG("bat_percent_notify ENTER throttled, l=%d soc=%d\n",
 				g_battery_percent_level, uisoc);
-		/* Condition to exit throttling: soc >= threshold + 3% (hysteresis) OR charger attached */
+		/* Condition to exit throttling: disabled, soc >= threshold + 3%, or charging */
 		} else if ((bat_status != -1) &&
 			(g_battery_percent_level == BATTERY_PERCENT_LEVEL_1) &&
-			((uisoc > 0 && (unsigned int)uisoc >= (mtk_bat_percent_limit + 3)) ||
+			((limit == 0) ||
+			 (uisoc > 0 && (unsigned int)uisoc >= (limit + 3)) ||
 			 (bat_status == POWER_SUPPLY_STATUS_CHARGING))) {
 			g_battery_percent_level = BATTERY_PERCENT_LEVEL_0;
 			bat_percent_notify_flag = true;
-			wake_up_interruptible(&bat_percent_notify_waiter);
+			wake = true;
 			PMICLOG("bat_percent_notify EXIT throttled, l=%d s=%d soc=%d\n",
 				g_battery_percent_level, bat_status, uisoc);
 		}
@@ -776,6 +838,7 @@ int dlpt_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 			uisoc > 0)) {
 			g_battery_percent_level_ext = BATTERY_PERCENT_LEVEL_1;
 			bat_percent_notify_flag_ext = true;
+			wake = true;
 			PMICLOG("bat_percent_notify_ext, l=%d s=%d soc=%d\n",
 				g_battery_percent_level, bat_status, uisoc);
 		} else if ((uisoc >= BAT_PERCENT_LINIT_EXT_HIGH) &&
@@ -783,18 +846,15 @@ int dlpt_psy_event(struct notifier_block *nb, unsigned long event, void *v)
 			BATTERY_PERCENT_LEVEL_1)) {
 			g_battery_percent_level_ext = BATTERY_PERCENT_LEVEL_0;
 			bat_percent_notify_flag_ext = true;
+			wake = true;
 			PMICLOG("bat_percent_notify_ext, l=%d s=%d soc=%d\n",
 				g_battery_percent_level, bat_status, uisoc);
 		}
 #endif
+		spin_unlock_irqrestore(&bat_percent_notify_spinlock, flags);
 
-#ifdef BATTERY_PERCENT_NOTIFY_EXT
-		if (bat_percent_notify_flag_ext || bat_percent_notify_flag)
-#else
-		if (bat_percent_notify_flag)
-#endif
+		if (wake)
 			wake_up_interruptible(&bat_percent_notify_waiter);
-
 	}
 
 	return NOTIFY_DONE;

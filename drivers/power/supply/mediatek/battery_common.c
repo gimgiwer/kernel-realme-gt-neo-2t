@@ -122,7 +122,7 @@ static int batt_design_capacity_mah_set(const char *val,
 		return ret;
 	if (v < 100 || v > 100000)
 		return -EINVAL;
-	*(unsigned int *)kp->arg = v;
+	WRITE_ONCE(*(unsigned int *)kp->arg, v);
 	return 0;
 }
 

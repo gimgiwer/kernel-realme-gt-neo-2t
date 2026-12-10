@@ -382,6 +382,9 @@ extern u64 sched_assist_input_boost_duration;
 
 static struct timer_list touch_boost_timer;
 static atomic_t touch_boost_active = ATOMIC_INIT(0);
+static bool touch_boost_own_input;
+static bool touch_boost_own_scene;
+static u64 touch_boost_deadline_ms;
 static DEFINE_SPINLOCK(touch_boost_lock);
 static atomic_long_t last_touch_boost_jiffies = ATOMIC_LONG_INIT(0);
 
@@ -392,9 +395,19 @@ static void touch_boost_timer_fn(struct timer_list *t)
 	BUILD_BUG_ON(sizeof(atomic_t) != sizeof(int));
 	spin_lock_irqsave(&touch_boost_lock, flags);
 	if (atomic_xchg(&touch_boost_active, 0)) {
-		WRITE_ONCE(sysctl_input_boost_enabled, 0);
-		WRITE_ONCE(sched_assist_input_boost_duration, 0);
-		atomic_andnot(SA_SCENE_INPUT, (atomic_t *)&sysctl_sched_assist_scene);
+		if (touch_boost_own_input) {
+			/* Vendor ORMS raises sched_assist_input_boost_duration via sysctl; keep active boost intact. */
+			if (READ_ONCE(sched_assist_input_boost_duration) <= touch_boost_deadline_ms) {
+				WRITE_ONCE(sysctl_input_boost_enabled, 0);
+				WRITE_ONCE(sched_assist_input_boost_duration, 0);
+			}
+			touch_boost_own_input = false;
+			touch_boost_deadline_ms = 0;
+		}
+		if (touch_boost_own_scene) {
+			atomic_andnot(SA_SCENE_INPUT, (atomic_t *)&sysctl_sched_assist_scene);
+			touch_boost_own_scene = false;
+		}
 	}
 	spin_unlock_irqrestore(&touch_boost_lock, flags);
 }
@@ -421,14 +434,33 @@ static inline void touch_microboost_trigger(struct input_dev *dev, unsigned int 
 		return;
 
 	if (READ_ONCE(sysctl_sched_assist_enabled)) {
+		u64 now_ms = (u64)jiffies_to_msecs(now);
+		u64 deadline = now_ms + 35;
+
 		BUILD_BUG_ON(sizeof(atomic_t) != sizeof(int));
 		spin_lock_irqsave(&touch_boost_lock, flags);
-		atomic_set(&touch_boost_active, 1);
-		WRITE_ONCE(sched_assist_input_boost_duration,
-			   jiffies_to_msecs(now) + 35);
-		WRITE_ONCE(sysctl_input_boost_enabled, 1);
-		atomic_or(SA_SCENE_INPUT, (atomic_t *)&sysctl_sched_assist_scene);
-		mod_timer(&touch_boost_timer, now + msecs_to_jiffies(35));
+		if (!READ_ONCE(sysctl_input_boost_enabled) ||
+		    now_ms >= READ_ONCE(sched_assist_input_boost_duration)) {
+			touch_boost_own_input = true;
+			touch_boost_deadline_ms = deadline;
+			WRITE_ONCE(sched_assist_input_boost_duration, deadline);
+			WRITE_ONCE(sysctl_input_boost_enabled, 1);
+		} else if (touch_boost_own_input &&
+			   READ_ONCE(sched_assist_input_boost_duration) <= touch_boost_deadline_ms) {
+			touch_boost_deadline_ms = deadline;
+			WRITE_ONCE(sched_assist_input_boost_duration, deadline);
+		} else {
+			touch_boost_own_input = false;
+			touch_boost_deadline_ms = 0;
+		}
+		if (!(READ_ONCE(sysctl_sched_assist_scene) & SA_SCENE_INPUT)) {
+			touch_boost_own_scene = true;
+			atomic_or(SA_SCENE_INPUT, (atomic_t *)&sysctl_sched_assist_scene);
+		}
+		if (touch_boost_own_input || touch_boost_own_scene) {
+			atomic_set(&touch_boost_active, 1);
+			mod_timer(&touch_boost_timer, now + msecs_to_jiffies(35));
+		}
 		spin_unlock_irqrestore(&touch_boost_lock, flags);
 	}
 }

@@ -16,10 +16,11 @@
 #include "sched.h"
 
 #include <linux/sched/cpufreq.h>
+#include <linux/workqueue.h>
 #include <trace/events/power.h>
 #include "cpufreq_schedutil.h"
 #include "../../drivers/misc/mediatek/base/power/include/mtk_upower.h"
-#if IS_ENABLED(CONFIG_MTK_PPM)
+#if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
 #include "../../drivers/misc/mediatek/include/mt-plat/mtk_ppm_api.h"
 #endif
 
@@ -160,7 +161,7 @@ void apply_sched_power_profile(unsigned int profile)
 		 * profile 0 (super power saving): mid cluster offline via PPM,
 		 * cuts VPROC2 rail to ~66 mA idle. All other profiles: full 8 cores.
 		 */
-#if IS_ENABLED(CONFIG_MTK_PPM)
+#if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
 		struct ppm_limit_data core_limit[3];
 
 		if (profile == SCHED_PROFILE_SUPER_POWERSAVING) {
@@ -296,8 +297,8 @@ sugov_apply_eeff_cap(struct sugov_policy *sg_policy, unsigned int freq)
 		return freq;
 	}
 
-	if (!cap)
-		return freq; /* cap == 0 means disabled */
+	if (!cap || freq <= cap)
+		return freq;
 
 	if (likely(policy && policy->freq_table)) {
 		int idx = cpufreq_frequency_table_target(policy,
@@ -1248,8 +1249,26 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 static struct governor_attr up_rate_limit_us = __ATTR_RW(up_rate_limit_us);
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 
+static atomic_t sched_profile_pending = ATOMIC_INIT(-1);
+
+static void sched_profile_work_fn(struct work_struct *work)
+{
+	int profile;
+
+	while ((profile = atomic_xchg(&sched_profile_pending, -1)) >= 0) {
+		if (profile < SCHED_PROFILE_MAX)
+			apply_sched_power_profile((unsigned int)profile);
+	}
+}
+
+static DECLARE_WORK(sched_profile_work, sched_profile_work_fn);
+
 static ssize_t power_profile_show(struct gov_attr_set *attr_set, char *buf)
 {
+	int pending = atomic_read(&sched_profile_pending);
+
+	if (pending >= 0 && pending < SCHED_PROFILE_MAX)
+		return sprintf(buf, "%u\n", (unsigned int)pending);
 	return sprintf(buf, "%u\n", READ_ONCE(sched_power_profile));
 }
 
@@ -1264,7 +1283,12 @@ static ssize_t power_profile_store(struct gov_attr_set *attr_set,
 	if (profile >= SCHED_PROFILE_MAX)
 		return -EINVAL;
 
-	apply_sched_power_profile(profile);
+	/*
+	 * Governor sysfs store holds attr_set->update_lock; defer profile
+	 * switch to workqueue so rate-limit updates can acquire it safely.
+	 */
+	atomic_set(&sched_profile_pending, (int)profile);
+	schedule_work(&sched_profile_work);
 	return count;
 }
 
@@ -1459,19 +1483,42 @@ struct cpufreq_governor schedutil_gov;
 
 void sugov_notify_eeff_cap_changed(void)
 {
+	cpumask_var_t visited;
+	bool has_visited;
 	int cpu;
+
+	has_visited = zalloc_cpumask_var(&visited, GFP_KERNEL);
 
 	cpus_read_lock();
 	for_each_online_cpu(cpu) {
-		struct sugov_cpu *sg_cpu = &per_cpu(sugov_cpu, cpu);
-		struct sugov_policy *sg_policy = READ_ONCE(sg_cpu->sg_policy);
+		struct cpufreq_policy *policy;
+		struct sugov_policy *sg_policy;
 
-		if (sg_policy) {
-			WRITE_ONCE(sg_policy->need_freq_update, true);
-			WRITE_ONCE(sg_policy->limits_changed, true);
+		if (has_visited && cpumask_test_cpu(cpu, visited))
+			continue;
+
+		policy = cpufreq_cpu_get(cpu);
+		if (!policy)
+			continue;
+
+		if (has_visited)
+			cpumask_or(visited, visited, policy->cpus);
+
+		down_read(&policy->rwsem);
+		if (policy->governor == &schedutil_gov) {
+			sg_policy = policy->governor_data;
+			if (sg_policy) {
+				WRITE_ONCE(sg_policy->need_freq_update, true);
+				WRITE_ONCE(sg_policy->limits_changed, true);
+			}
 		}
+		up_read(&policy->rwsem);
+		cpufreq_cpu_put(policy);
 	}
 	cpus_read_unlock();
+
+	if (has_visited)
+		free_cpumask_var(visited);
 }
 
 static int __schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_us,
@@ -1676,6 +1723,22 @@ static void sugov_tunables_free(struct sugov_tunables *tunables)
 	kfree(tunables);
 }
 
+static void sugov_profile_rate_limits(int first_cpu, unsigned int prof,
+				      unsigned int *up_us,
+				      unsigned int *down_us)
+{
+	if (prof >= SCHED_PROFILE_MAX)
+		prof = SCHED_PROFILE_BALANCED;
+
+	*up_us = sched_profiles[prof].up_rate_delay_us;
+	if (first_cpu == 7)
+		*down_us = sched_profiles[prof].down_rate_delay_prime_us;
+	else if (first_cpu >= 4)
+		*down_us = sched_profiles[prof].down_rate_delay_mid_us;
+	else
+		*down_us = sched_profiles[prof].down_rate_delay_little_us;
+}
+
 static int sugov_init(struct cpufreq_policy *policy)
 {
 	struct sugov_policy *sg_policy;
@@ -1725,24 +1788,10 @@ static int sugov_init(struct cpufreq_policy *policy)
 	}
 
 	/* pick up current profile limits when a policy comes online */
-	{
-		unsigned int prof = READ_ONCE(sched_power_profile);
-		int first_cpu = cpumask_first(policy->related_cpus);
-
-		if (prof >= SCHED_PROFILE_MAX)
-			prof = SCHED_PROFILE_BALANCED;
-
-		tunables->up_rate_limit_us = sched_profiles[prof].up_rate_delay_us;
-		if (first_cpu == 7)
-			tunables->down_rate_limit_us =
-				sched_profiles[prof].down_rate_delay_prime_us;
-		else if (first_cpu >= 4)
-			tunables->down_rate_limit_us =
-				sched_profiles[prof].down_rate_delay_mid_us;
-		else
-			tunables->down_rate_limit_us =
-				sched_profiles[prof].down_rate_delay_little_us;
-	}
+	sugov_profile_rate_limits(cpumask_first(policy->related_cpus),
+				  READ_ONCE(sched_power_profile),
+				  &tunables->up_rate_limit_us,
+				  &tunables->down_rate_limit_us);
 
 #if defined(OPLUS_FEATURE_SCHEDUTIL_USE_TL) && defined(CONFIG_SCHEDUTIL_USE_TL)
 	tunables->target_loads = default_target_loads;
@@ -1810,10 +1859,28 @@ static int sugov_start(struct cpufreq_policy *policy)
 	struct sugov_policy *sg_policy = policy->governor_data;
 	unsigned int cpu;
 
-	sg_policy->up_rate_delay_ns =
-		sg_policy->tunables->up_rate_limit_us * NSEC_PER_USEC;
-	sg_policy->down_rate_delay_ns =
-		sg_policy->tunables->down_rate_limit_us * NSEC_PER_USEC;
+	{
+		unsigned int prof = READ_ONCE(sched_power_profile);
+
+		/* Refresh rate limits if profile changed while this cluster was offline. */
+		if (prof < SCHED_PROFILE_MAX) {
+			unsigned int up_us, down_us;
+
+			sugov_profile_rate_limits(sg_policy->first_cpu, prof,
+						  &up_us, &down_us);
+			if (have_governor_per_policy()) {
+				sg_policy->tunables->up_rate_limit_us = up_us;
+				sg_policy->tunables->down_rate_limit_us = down_us;
+			}
+			sg_policy->up_rate_delay_ns = up_us * NSEC_PER_USEC;
+			sg_policy->down_rate_delay_ns = down_us * NSEC_PER_USEC;
+		} else {
+			sg_policy->up_rate_delay_ns =
+				sg_policy->tunables->up_rate_limit_us * NSEC_PER_USEC;
+			sg_policy->down_rate_delay_ns =
+				sg_policy->tunables->down_rate_limit_us * NSEC_PER_USEC;
+		}
+	}
 	update_min_rate_limit_ns(sg_policy);
 	sg_policy->last_freq_update_time	= 0;
 	sg_policy->next_freq			= 0;
@@ -1856,13 +1923,13 @@ static void sugov_stop(struct cpufreq_policy *policy)
 	for_each_cpu(cpu, policy->cpus)
 		cpufreq_remove_update_util_hook(cpu);
 
-	synchronize_sched();
-
 	for_each_cpu(cpu, policy->cpus) {
 		struct sugov_cpu *sg_cpu = &per_cpu(sugov_cpu, cpu);
 
 		WRITE_ONCE(sg_cpu->sg_policy, NULL);
 	}
+
+	synchronize_sched();
 
 	if (!policy->fast_switch_enabled) {
 		irq_work_sync(&sg_policy->irq_work);

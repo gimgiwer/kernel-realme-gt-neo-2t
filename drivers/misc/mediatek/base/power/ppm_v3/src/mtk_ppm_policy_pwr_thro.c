@@ -52,6 +52,32 @@ static struct ppm_pwrthro_data {
 } pwrthro_limit_data;
 #endif
 
+static struct {
+	unsigned int bat_per;
+	unsigned int bat_oc;
+	unsigned int low_bat;
+} pwrthro_budgets;
+
+static unsigned int ppm_pwrthro_effective_budget(void)
+{
+	unsigned int vals[3] = {
+		pwrthro_budgets.bat_per,
+		pwrthro_budgets.bat_oc,
+		pwrthro_budgets.low_bat,
+	};
+	unsigned int min_budget = 0;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(vals); i++) {
+		if (!vals[i])
+			continue;
+		if (!min_budget || vals[i] < min_budget)
+			min_budget = vals[i];
+	}
+
+	return min_budget;
+}
+
 static void ppm_pwrthro_update_limit_cb(void)
 {
 #if defined(ENABLE_OPP_LIMIT)
@@ -257,11 +283,12 @@ static void ppm_pwrthro_bat_per_protect(BATTERY_PERCENT_LEVEL level)
 		break;
 	}
 
-	pwrthro_policy.req.power_budget = limited_power;
+	pwrthro_budgets.bat_per = limited_power;
+	pwrthro_policy.req.power_budget = ppm_pwrthro_effective_budget();
 #if defined(ENABLE_OPP_LIMIT)
 	pwrthro_policy.is_activated = ppm_pwrthro_is_policy_active();
 #else
-	pwrthro_policy.is_activated = (limited_power) ? true : false;
+	pwrthro_policy.is_activated = pwrthro_policy.req.power_budget ? true : false;
 #endif
 	ppm_unlock(&pwrthro_policy.lock);
 	mt_ppm_main();
@@ -298,11 +325,12 @@ static void ppm_pwrthro_bat_oc_protect(enum BATTERY_OC_LEVEL_TAG level)
 		break;
 	}
 
-	pwrthro_policy.req.power_budget = limited_power;
+	pwrthro_budgets.bat_oc = limited_power;
+	pwrthro_policy.req.power_budget = ppm_pwrthro_effective_budget();
 #if defined(ENABLE_OPP_LIMIT)
 	pwrthro_policy.is_activated = ppm_pwrthro_is_policy_active();
 #else
-	pwrthro_policy.is_activated = (limited_power) ? true : false;
+	pwrthro_policy.is_activated = pwrthro_policy.req.power_budget ? true : false;
 #endif
 	ppm_unlock(&pwrthro_policy.lock);
 	mt_ppm_main();
@@ -362,12 +390,13 @@ void ppm_pwrthro_low_bat_protect(enum LOW_BATTERY_LEVEL_TAG level)
 	}
 
 #ifndef LOW_BATTERY_PT_SETTING_V2
-	pwrthro_policy.req.power_budget = limited_power;
+	pwrthro_budgets.low_bat = limited_power;
+	pwrthro_policy.req.power_budget = ppm_pwrthro_effective_budget();
 #endif
 #if defined(ENABLE_OPP_LIMIT)
 	pwrthro_policy.is_activated = ppm_pwrthro_is_policy_active();
 #else
-	pwrthro_policy.is_activated = (limited_power) ? true : false;
+	pwrthro_policy.is_activated = pwrthro_policy.req.power_budget ? true : false;
 #endif
 	ppm_unlock(&pwrthro_policy.lock);
 	mt_ppm_main();
@@ -422,6 +451,15 @@ static int __init ppm_pwrthro_policy_init(void)
 
 	FUNC_ENTER(FUNC_LV_POLICY);
 
+#if defined(ENABLE_OPP_LIMIT)
+	for_each_ppm_clusters(i) {
+		pwrthro_limit_data.limit[i].min_freq_idx = -1;
+		pwrthro_limit_data.limit[i].max_freq_idx = -1;
+		pwrthro_limit_data.limit[i].min_core_num = -1;
+		pwrthro_limit_data.limit[i].max_core_num = -1;
+	}
+#endif
+
 	if (ppm_main_register_policy(&pwrthro_policy)) {
 		ppm_err("@%s: pwrthro policy register failed\n", __func__);
 		ret = -EINVAL;
@@ -445,15 +483,6 @@ static int __init ppm_pwrthro_policy_init(void)
 	register_low_battery_notify_ext(&ppm_pwrthro_low_bat_protect_ext,
 		LOW_BATTERY_PRIO_CPU_L);
 #endif
-#endif
-
-#if defined(ENABLE_OPP_LIMIT)
-	for_each_ppm_clusters(i) {
-		pwrthro_limit_data.limit[i].min_freq_idx = -1;
-		pwrthro_limit_data.limit[i].max_freq_idx = -1;
-		pwrthro_limit_data.limit[i].min_core_num = -1;
-		pwrthro_limit_data.limit[i].max_core_num = -1;
-	}
 #endif
 
 	ppm_info("@%s: register %s done!\n", __func__, pwrthro_policy.name);

@@ -1,6 +1,6 @@
-# Realme GT Neo 2T (RMX3357) Userspace Scripts & Module
+# Realme GT Neo 2T (RMX3357) companion module
 
-Companion components for **KernelSU-Next** on Android 13 / realme UI 4.0 (`RMX3357_13.1.0.500(CN01)`). Version: **v2026.10.13**.
+Userspace companion module (`rmx3357-neocore-companion.zip`) for KernelSU-Next and Magisk on `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Version: **v2026.12.10** (`versionCode=20261210`).
 
 [English](#english) | [Русский](#русский)
 
@@ -9,117 +9,175 @@ Companion components for **KernelSU-Next** on Android 13 / realme UI 4.0 (`RMX33
 <a name="english"></a>
 ## English
 
-### Directory Structure
+### Directory layout
 
 ```text
 userspace/
-├── module/                  # KernelSU-Next module
-│   ├── META-INF/...
-│   ├── module.prop          # Metadata and update channel
-│   ├── system.prop          # Pre-Zygote ART Dalvik VM heap properties
-│   ├── service.sh           # Post-boot tuning service
-│   └── power_sync.sh        # Power profile sync daemon
+├── README.md
+└── module/
+    ├── META-INF/com/google/android/
+    │   ├── update-binary             # Staged installer and SELinux labeling
+    │   └── updater-script
+    ├── module.prop                   # Module metadata and updateJson URL
+    ├── update.json                   # KernelSU-Next / Magisk update manifest
+    ├── system.prop                   # Pre-Zygote ART Dalvik VM heap properties
+    ├── service.sh                    # Post-boot one-shot system setup
+    ├── power_sync.sh                 # inotifyd power profile and BT affinity daemon
+    └── system/bin/neocore-modprobe   # modprobe wrapper for bundled .ko modules
 ```
 
-### Components
+Release zips produced by CI also bundle stripped kernel modules (`=m`) and `depmod` metadata under `modules/lib/modules/<krel>/`.
 
-#### `service.sh` & `system.prop`
+### Installer (`update-binary`)
 
-`system.prop` applies ART Dalvik VM heap bounds (`dalvik.vm.heapstartsize=12m`, `dalvik.vm.heapgrowthlimit=512m`, `dalvik.vm.heapsize=768m`, `dalvik.vm.heaptargetutilization=0.70`, `dalvik.vm.heapminfree=12m`, `dalvik.vm.heapmaxfree=48m`, `dalvik.vm.dex2oat64.enabled=true`) via KernelSU `resetprop` prior to `zygote64` initialization. `service.sh` runs once after `/data` decryption and `sys.boot_completed=1`:
+`update-binary` extracts the zip into `/dev/tmp_rmx3357_neocore_companion_<pid>` and verifies `module.prop` before wiping `/data/adb/modules/rmx3357_neocore_companion`, so a broken archive leaves the previous install intact. It removes legacy `/data/adb/service.d/00_system_service.sh` and `/data/adb/service.d/99_power_profile_sync.sh`, sets `0:0` ownership (`0755` on directories, `*.sh`, and `system/bin/*`; `0644` on remaining files), runs `restorecon -R "$MODPATH"`, and labels `$MODPATH/system` with `u:object_r:system_file:s0`.
 
-*   **Telemetry Cleanup**: Stops MediaTek debug loggers (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `netdiag`) and ColorOS crash uploaders (`criticallog`, `common_dcs`, `phoenix_log_manager`). Mutes kernel-level Wi-Fi driver debug spam via `/proc/net/wlan/dbgLevel`. Keeps `oiface` alive for gaming GPU DVFS.
-*   **SurfaceFlinger Tuning**: Utilizes native ColorOS 13.1 dynamic duration engine (`vendor.debug.sf.dynamic_duration.*`) and removes legacy static overrides.
-*   **ART Runtime Bounds**: Configures Dalvik heap sizes proportional to physical RAM, preventing GC stutter and early background process eviction.
-*   **Schedutil & GED GPU DVFS**: Manages cluster frequency caps and transition rate limits via `/proc/sys/kernel/sched_power_profile`, and sets GED GPU DVFS headroom via `/sys/kernel/ged/hal/dvfs_margin_value` (`15`) and `/sys/module/ged/parameters/gx_fb_dvfs_margin` (`150`).
-*   **Cpusets & UFS 3.1 Storage Queue Tuning**: Allocates top-app tasks to Prime/Mid cores (`0-7`), confines background work to Little cores (`0-3`), and tunes UFS 3.1 `sd*` block queues (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). VM parameters (`vm_swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`) and the `noop` scheduler are enforced natively and reapplied by the companion boot service to prevent vendor init script overrides.
-*   **TCP Network Stack**: Enforces `tcp_congestion_control=cubic`, enables `tcp_fastopen=3`, sets `tcp_ecn=2` to prevent carrier CGNAT blackholing, and disables `tcp_slow_start_after_idle` and `tcp_autocorking`.
-*   **Three-Layer Bluetooth LDAC Little-Core Isolation**: Confines high-bitrate LDAC audio processing to Cortex-A55 Little cores (0–3) using fork-free shell built-ins (`read -r comm < "$task/comm"`, `${task##*/}`) and `cgroup.procs`:
-    *   *Layer 1 (Audio Stack & Encoder)*: Pins `com.android.bluetooth` threads (`bt_a2dp_source_` [LDAC encoder], `bt_stack_manage`, `BluetoothA2dpLo`, `bta_media_*`) to `/dev/cpuset/system-background/tasks` and cores 0–3 (`taskset -p 0f`).
-    *   *Layer 2 (Vendor HAL)*: Migrates MediaTek Bluetooth HAL (`android.hardware.bluetooth@1.1-service-mediatek`) to `/dev/cpuset/system-background/cgroup.procs` and pins all worker threads to Little cores (`taskset -p 0f`).
-    *   *Layer 3 (ARM GICv3 Discrete IRQ Affinity)*: Eliminates 1-of-N routing interrupt leakage from composite mask `0f` (~23.7% leakage to Cortex-A78 big cores) by mapping IRQs with discrete bitwise masks strictly to Cortex-A55 Little cores:
-        - IRQ 18 (`mtk btif tx dma irq`) -> Core 0 (`smp_affinity: 01`)
-        - IRQ 19 (`mtk btif rx dma irq`) -> Core 1 (`smp_affinity: 02`)
-        - IRQ 228 (`BTIF_WAKEUP_IRQ`) -> Core 2 (`smp_affinity: 04`)
-        - IRQ 17 (`mtk btif irq`) & IRQ 281 (`BTCVSD_ISR_Handle`) -> Core 3 (`smp_affinity: 08`)
-        - *Verification*: Cores 4–7 maintain strictly +0 interrupts (+0% leak), yielding hardware isolation of Cortex-A78 in Deep Sleep.
-    *   *Power & Thermals*: LDAC power drain reduced 4.5–5× (from 18–24%/hr down to 3.5–5%/hr), keeping Little cores at 600 MHz and ambient 26.2 °C.
+### Pre-Zygote ART properties (`system.prop`)
 
-#### `power_sync.sh`
+`system.prop` sets Dalvik VM bounds via `resetprop` before `zygote64` starts:
 
-Event-driven daemon synchronizing ColorOS power toggles and Bluetooth connection state with NeoCore's kernel scheduler profiles (`/proc/sys/kernel/sched_power_profile`):
+```ini
+dalvik.vm.heapstartsize=12m
+dalvik.vm.heapgrowthlimit=512m
+dalvik.vm.heapsize=768m
+dalvik.vm.heaptargetutilization=0.70
+dalvik.vm.heapminfree=12m
+dalvik.vm.heapmaxfree=48m
+dalvik.vm.dex2oat64.enabled=true
+```
 
-*   **Why Schedutil Synchronization is Needed**: On stock Dimensity 1200, the CPU governor aggressively ramps Cortex-A78 cores up to 2.6–3.0 GHz even for simple UI scrolling or background tasks, pulling up to ~3 W active CPU power and inducing rapid thermal throttling. Stock ColorOS power-saving modes either freeze display fluidness or aggressively hotplug cores (causing noticeable microstutter). The daemon pairs with NeoCore's lockless in-kernel frequency ceilings to enforce optimal hardware OPP limits per cluster without frame drops or polling overhead.
-*   **100% Event-Driven Architecture (`:cy` Filter)**: Fully asynchronous daemon driven by filesystem events via Toybox `inotifyd - "$TARGET_DIR:cy" "$BT_STATE_DIR:cy"` across `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) and `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`). Filtering strictly on `close_write` (`c`) and `moved_to` (`y`) prevents read-loop self-amplification when querying `settings`. In idle state, the daemon blocks in kernel `read()` consuming 0.0% CPU, zero child page faults (`cminflt`), and zero periodic timer wakeups, preserving hardware Deep Sleep.
-*   **Power Profiles (Sequential Order 0–3)**:
-    *   `0` (**Super Power Saving**): Triggered by ColorOS Super Power Saving mode (`super_powersave_mode_state=1`). Cuts power to the `VPROC2` rail by offlining Mid cores (4–6) via MediaTek PPM (`/proc/ppm/policy/forcelimit_cpu_core`). Operates in dynamic **4 Little + 1 Prime** topology (`1625 / Offline / 1998 MHz`) with a 10% GPU DVFS margin (`10` in `/sys/kernel/ged/hal/dvfs_margin_value`, `100` in `/sys/module/ged/parameters/gx_fb_dvfs_margin`) and 66 mA idle drain.
-    *   `1` (**Power Saving**): Triggered by standard Battery Saver (`low_power=1`). Keeps all 8 cores online with energy-efficient frequency ceilings (`1625 / 1985 / 2141 MHz`, `-20.6%` active power vs Balanced) and a 10% GPU DVFS margin, eliminating hotplug lag while keeping 120 Hz display fluidity.
-    *   `2` (**Balanced**): Default daily profile (`1800 / 2354 / 2463 MHz`). Operates at the physical energy-efficiency optimum of the MT6893 TSMC N6 process with a 15% GPU DVFS margin (`15` in `/sys/kernel/ged/hal/dvfs_margin_value`, `150` in `/sys/module/ged/parameters/gx_fb_dvfs_margin`). Sustains zero thermal buildup during daily multitasking.
-    *   `3` (**GT Mode / Gaming**): Triggered by the ColorOS GT Mode Quick Settings tile (`gt_mode_state_setting=1`) or game space. Unlocks all cluster caps (`2000 / 2600 / 3000 MHz`) with a 15% GPU DVFS margin for maximum compute and gaming performance.
+### Post-boot service (`service.sh`)
 
-### Binary Compatibility (KABI)
+`service.sh` waits for `sys.boot_completed=1` plus 5 seconds, runs one-shot system configuration, invokes `power_sync.sh --sync-bt`, and starts `power_sync.sh` in the background if not already running:
 
-The companion module operates purely in userspace and maintains full compatibility with closed vendor blobs and existing root solutions.
+- Stops MediaTek and ColorOS loggers (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), disables `persist.sys.hans.enable`, `sys.hans.enable`, and `persist.vendor.aee.log.status`, and silences `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Keeps `oiface` running for game frame pacing and GPU DVFS.
+- Enables `kernel.unprivileged_bpf_disabled=1`, VFS link protections (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`), and `root:system` `0440` permissions on `/proc/config.gz`.
+- Sets `/dev/cpuset/restricted/cpus` (`0-3`), `/dev/cpuset/foreground/cpus` (`0-7`), `sched_boost=0`, `sched_migration_cost_ns=200000`, `timer_migration=1`, and GED GPU nodes (`gx_force_cpu_boost=0`, `boost_amp=1`, `dvfs_margin_value=15`, `gx_fb_dvfs_margin=150`).
+- Reapplies UFS `/sys/block/sd*/queue` settings (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`), VM sysctls (`swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`), and TCP settings (`tcp_congestion_control=cubic`, `tcp_ecn=2`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`, `tcp_fastopen=3`). The default `noop` I/O scheduler is built into the kernel (`CONFIG_DEFAULT_IOSCHED="noop"`).
+
+### Power and Bluetooth affinity daemon (`power_sync.sh`)
+
+`power_sync.sh` watches `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) and `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) through Toybox `inotifyd` with `:cy` (`close_write` / `moved_to`) masks. Using `:cy` stops read-loop re-triggers when querying Android `settings`. If `inotifyd` is unavailable, the script performs a one-shot sync and exits; if watched directories are missing or `inotifyd` exits faster than 10 seconds, it backs off from 2 to 32 seconds (64 s cap) and stops on the 6th consecutive fast failure.
+
+Debounce timestamps and cached profile state live in `/dev/.power_sync_last` and `/dev/.power_sync_deferred` instead of `/dev/cpuset`, where cgroupfs forbids arbitrary regular files. Settings priority maps to `/proc/sys/kernel/sched_power_profile` as follows:
+
+| ColorOS setting | Kernel profile | PPM core limit (`forcelimit_cpu_core`) | GED GPU margin (`hal` / `gx_fb`) |
+| :--- | :---: | :--- | :---: |
+| `gt_mode_state_setting=1` | `3` (GT Mode) | `-1 -1 -1 -1 -1 -1` | `15` / `150` |
+| `super_powersave_mode_state=1` | `0` (Super Power Saving) | `-1 -1 0 0 -1 -1` (Mid offline) | `10` / `100` |
+| `low_power=1` | `1` (Power Saving) | `-1 -1 -1 -1 -1 -1` | `10` / `100` |
+| Default | `2` (Balanced) | `-1 -1 -1 -1 -1 -1` | `15` / `150` |
+
+When invoked with `--sync-bt` or triggered by Bluetooth state updates, `power_sync.sh` moves `com.android.bluetooth` audio threads (`bt_a2dp_source_*`, `bt_stack_manage*`, `bta_media_*`, `BluetoothA2dp*`), `android.hardware.bluetooth@1.1-service-mediatek`, health/power/thermal HALs, and `mtkfusionrild` to `/dev/cpuset/system-background` and pins worker threads to cores `0-3` (`taskset -p 0f`). It reads `/proc/interrupts` dynamically to bind Bluetooth IRQs to single Little cores:
+
+- `mtk btif tx dma irq` -> `01` (Core 0)
+- `mtk btif rx dma irq` -> `02` (Core 1)
+- `BTIF_WAKEUP_IRQ` -> `04` (Core 2)
+- `mtk btif irq` and `BTCVSD_ISR_Handle` -> `08` (Core 3)
+
+### Loadable module wrapper (`neocore-modprobe`)
+
+`neocore-modprobe` is installed to `/system/bin/neocore-modprobe`. It locates `modules.dep` under `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)` (falling back to the first directory under `lib/modules/` containing `modules.dep`) and forwards arguments to `/system/bin/modprobe -d <dir>` or busybox `modprobe -d <MOD_BASE>`.
+
+```bash
+su -c neocore-modprobe ath9k_htc
+su -c neocore-modprobe can_raw
+su -c neocore-modprobe dvb_usb_rtl28xxu
+su -c neocore-modprobe snd_aloop
+su -c neocore-modprobe g_serial
+su -c neocore-modprobe algif_aead
+```
 
 ### Installation
 
-Flash `rmx3357-neocore-companion.zip` via KernelSU-Next Manager.
+Flash `rmx3357-neocore-companion.zip` in KernelSU-Next Manager or Magisk and reboot.
 
 ---
 
 <a name="русский"></a>
 ## Русский
 
-### Структура каталогов
+Модуль-компаньон (`rmx3357-neocore-companion.zip`) для KernelSU-Next и Magisk на `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: **v2026.12.10** (`versionCode=20261210`).
+
+### Состав каталога
 
 ```text
 userspace/
-├── module/                  # Модуль KernelSU-Next
-│   ├── META-INF/...
-│   ├── module.prop          # Метаданные и канал обновлений
-│   ├── system.prop          # Свойства кучи ART Dalvik VM (до старта Zygote)
-│   ├── service.sh           # Сервис настройки после загрузки
-│   └── power_sync.sh        # Демон синхронизации профилей питания
+├── README.md
+└── module/
+    ├── META-INF/com/google/android/
+    │   ├── update-binary             # Установщик со стейджингом и SELinux-метками
+    │   └── updater-script
+    ├── module.prop                   # Метаданные модуля и ссылка updateJson
+    ├── update.json                   # Манифест автообновления KernelSU-Next / Magisk
+    ├── system.prop                   # Свойства кучи ART Dalvik VM до старта Zygote
+    ├── service.sh                    # Однократная настройка после загрузки
+    ├── power_sync.sh                 # Событийный демон профилей питания и BT IRQ
+    └── system/bin/neocore-modprobe   # Обёртка modprobe для комплектных модулей .ko
 ```
 
-### Компоненты
+Релизные архивы из CI дополнительно содержат очищенные модули ядра (`=m`) и индекс `depmod` в каталоге `modules/lib/modules/<krel>/`.
 
-#### `service.sh` и `system.prop`
+### Установщик (`update-binary`)
 
-Файл `system.prop` применяет параметры кучи ART (`dalvik.vm.heapstartsize=12m`, `dalvik.vm.heapgrowthlimit=512m`, `dalvik.vm.heapsize=768m`, `dalvik.vm.heaptargetutilization=0.70`, `dalvik.vm.heapminfree=12m`, `dalvik.vm.heapmaxfree=48m`, `dalvik.vm.dex2oat64.enabled=true`) через `resetprop` в KernelSU ещё до инициализации `zygote64`. Скрипт `service.sh` выполняется однократно после расшифровки `/data` и установки флага `sys.boot_completed=1`:
+`update-binary` распаковывает архив во временный каталог `/dev/tmp_rmx3357_neocore_companion_<pid>` и проверяет наличие `module.prop` до очистки `/data/adb/modules/rmx3357_neocore_companion`, поэтому повреждённый zip не затирает рабочую установку. Скрипт удаляет старые скрипты `/data/adb/service.d/00_system_service.sh` и `99_power_profile_sync.sh`, выставляет владельца `0:0`, права `0755` на каталоги, `*.sh` и `system/bin/*` (`0644` на остальные файлы), вызывает `restorecon -R "$MODPATH"` и назначает контекст `u:object_r:system_file:s0` на `$MODPATH/system`.
 
-*   **Очистка от телеметрии**: Останавливает фоновые дамперы MediaTek (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `netdiag`) и службы сбора отчётов ColorOS (`criticallog`, `common_dcs`, `phoenix_log_manager`). Глушит отладочный спам драйвера Wi-Fi через `/proc/net/wlan/dbgLevel`. Сохраняет `oiface` активным для работы игрового GPU DVFS.
-*   **Настройка SurfaceFlinger**: Задействует штатный движок динамической длительности ColorOS 13.1 (`vendor.debug.sf.dynamic_duration.*`) и убирает устаревшие статические задержки.
-*   **Границы кучи ART**: Выставляет размеры кучи Dalvik пропорционально объёму физической памяти при загрузке, предотвращая микрофризы сборщика мусора и раннюю выгрузку фоновых приложений.
-*   **Говернор Schedutil и GED GPU DVFS**: Управляет частотными лимитами кластеров и задержками переключения через ядерный узел `/proc/sys/kernel/sched_power_profile`, а также задаёт порог запаса GPU DVFS через `/sys/kernel/ged/hal/dvfs_margin_value` (`15`) и `/sys/module/ged/parameters/gx_fb_dvfs_margin` (`150`).
-*   **Cpusets и настройка очередей UFS 3.1**: Выделяет ядра Prime/Mid (`0-7`) под активные приложения, изолирует фоновые процессы на ядрах Little (`0-3`) и настраивает очереди блочных устройств UFS 3.1 `sd*` (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). Параметры виртуальной памяти (`vm_swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`) и планировщик `noop` зафиксированы на уровне ядра и повторно закрепляются сервисом компаньона, защищая от перезаписи скриптами инициализации вендора.
-*   **Сетевой стек TCP**: Устанавливает алгоритм контроля перегрузки `tcp_congestion_control=cubic`, включает `tcp_fastopen=3`, переводит ECN в надёжный режим ответа `tcp_ecn=2` для защиты от сброса соединений в CGNAT операторов и отключает `tcp_slow_start_after_idle` и `tcp_autocorking`.
-*   **Трёхуровневая аппаратная изоляция Bluetooth LDAC на малых ядрах Cortex-A55 (ядра 0–3)**: Выполняется без порождения лишних подпроцессов за счёт встроенных операций чтения оболочки (`read -r comm < "$task/comm"`, `${task##*/}`) и пакетной миграции через `cgroup.procs`:
-    *   *Уровень 1 (Потоки кодека и аудиостека)*: Потоки процесса `com.android.bluetooth` (`bt_a2dp_source_` [LDAC encoder], `bt_stack_manage`, `BluetoothA2dpLo`, `bta_media_*`) заблокированы на ядра 0–3 через `/dev/cpuset/system-background/tasks` и `taskset -p 0f`.
-    *   *Уровень 2 (Вендорный сервис HAL)*: Служба MediaTek Bluetooth Audio HAL (`android.hardware.bluetooth@1.1-service-mediatek`) переведена в `/dev/cpuset/system-background/cgroup.procs`, а все её рабочие потоки привязаны к ядрам 0–3 через `taskset -p 0f`.
-    *   *Уровень 3 (Аппаратная маршрутизация прерываний ARM GICv3)*: Устранена утечка прерываний при составной маске `0f` (где из-за механизма 1-of-N routing контроллера GICv3 до ~23.7% прерываний просачивались на производительные ядра Cortex-A78). Прерывания разведены побитово на конкретные малые ядра:
-        - IRQ 18 (`mtk btif tx dma irq`) -> ядро 0 (`smp_affinity: 01`)
-        - IRQ 19 (`mtk btif rx dma irq`) -> ядро 1 (`smp_affinity: 02`)
-        - IRQ 228 (`BTIF_WAKEUP_IRQ`) -> ядро 2 (`smp_affinity: 04`)
-        - IRQ 17 (`mtk btif irq`) и IRQ 281 (`BTCVSD_ISR_Handle`) -> ядро 3 (`smp_affinity: 08`)
-        - *Аппаратный замер*: На ядрах 4–7 инкремент прерываний строго равен +0 (+0%), аппаратная изоляция кластера A78 в Deep Sleep полностью подтверждена.
-    *   *Эффект на аккумуляторе*: Разряд при прослушивании Hi-Res аудио по кодеку LDAC снизился в 4.5–5 раз (с 18–24%/ч до 3.5–5%/ч). Частота кластера Little опустилась до базовых 600 МГц при минимальном напряжении шины. Температура устройства держится на комнатных 26.2 °C.
+### Параметры ART до старта Zygote (`system.prop`)
 
-#### `power_sync.sh`
+`system.prop` задаёт размеры кучи Dalvik через `resetprop` до запуска `zygote64`:
 
-Событийный демон, синхронизирующий системные переключатели питания ColorOS и статус подключения Bluetooth с планировщиком ядра (`/proc/sys/kernel/sched_power_profile`):
+```ini
+dalvik.vm.heapstartsize=12m
+dalvik.vm.heapgrowthlimit=512m
+dalvik.vm.heapsize=768m
+dalvik.vm.heaptargetutilization=0.70
+dalvik.vm.heapminfree=12m
+dalvik.vm.heapmaxfree=48m
+dalvik.vm.dex2oat64.enabled=true
+```
 
-*   **Зачем нужна синхронизация планировщика**: В стоковом ядре Dimensity 1200 планировщик `schedutil` агрессивно задирает частоты производительных ядер Cortex-A78 до 2.6–3.0 ГГц даже при обычном скролле списков, вызывая скачки энергопотребления до ~3 Вт на CPU, быстрый нагрев и троттлинг. Штатное энергосбережение ColorOS либо ломает плавность 120 Гц, либо отключает ядра с микростаттерами хотплага. Демон работает в связке с энергоэффективными профилями ядра, мгновенно переключая аппаратные частотные потолки без задержек и без поллинга.
-*   **100% Event-Driven архитектура (фильтр `:cy`)**: Полностью асинхронный событийный демон на базе Toybox `inotifyd - "$TARGET_DIR:cy" "$BT_STATE_DIR:cy"`, отслеживающий запись и атомарное перемещение файлов (`close_write` / `moved_to`) в `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) и `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`). Фильтрация `:cy` полностью исключает паразитную петлю самовозбуждения при чтении настроек через `settings get`. В простое процесс блокируется на системном вызове `read()`, потребляет 0.0% процессора, даёт 0 страничных ошибок дочерних процессов (`cminflt`) и делает 0 периодических пробуждений, сохраняя глубокий сон процессора (Deep Sleep).
-*   **Профили питания (по порядку 0–3)**:
-    *   `0` (**Супер-энергосбережение**): Включается при активации режима «Суперэнергосбережение» ColorOS (`super_powersave_mode_state=1`). Обесточивает шину `VPROC2` путём отключения средних ядер (4–6) через MediaTek PPM (`/proc/ppm/policy/forcelimit_cpu_core`). Работает в динамической топологии **4 Little + 1 Prime** (`1625 / Отключены / 1998 МГц`) с запасом GPU DVFS 10% (`10` в `/sys/kernel/ged/hal/dvfs_margin_value`, `100` в `/sys/module/ged/parameters/gx_fb_dvfs_margin`) и током покоя 66 мА.
-    *   `1` (**Энергосбережение**): Включается при активации стандартного энергосбережения (`low_power=1`). Сохраняет активность всех 8 ядер с пониженными энергоэффективными частотными потолками (`1625 / 1985 / 2141 МГц`, `-20.6%` мощности к Балансу) и запасом GPU DVFS 10% без задержек хотплага и с полной плавностью 120 Гц.
-    *   `2` (**Баланс**): Повседневный профиль по умолчанию (`1800 / 2354 / 2463 МГц`). Работает в точке физического оптимума энергоэффективности чипа MT6893 на техпроцессе TSMC N6 с запасом GPU DVFS в 15% (`15` в `/sys/kernel/ged/hal/dvfs_margin_value`, `150` в `/sys/module/ged/parameters/gx_fb_dvfs_margin`). Обеспечивает холодный корпус при любых повседневных задачах.
-    *   `3` (**GT Mode / Игры**): Активируется плиткой режима GT в шторке (`gt_mode_state_setting=1`) или игровым пространством. Снимает частотные лимиты со всех кластеров (`2000 / 2600 / 3000 МГц`) при запасе GPU DVFS 15% для максимальной производительности в тяжёлых вычислениях и играх.
+### Загрузочный сервис (`service.sh`)
 
-### Бинарная совместимость (KABI)
+`service.sh` ждёт `sys.boot_completed=1` и 5 секунд, выполняет однократную настройку системы, вызывает `power_sync.sh --sync-bt` и запускает фоновый процесс `power_sync.sh`:
 
-Компоненты модуля работают исключительно в пространстве пользователя и полностью совместимы с закрытыми бинарными блобами вендора и менеджерами рут-доступа.
+- Останавливает логгеры MediaTek и ColorOS (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), отключает `persist.sys.hans.enable`, `sys.hans.enable` и `persist.vendor.aee.log.status`, глушит `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Служба `oiface` остаётся активной для игрового фреймпейсинга и GPU DVFS.
+- Включает `kernel.unprivileged_bpf_disabled=1`, защиту ссылок и FIFO в VFS (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) и выставляет права `root:system` `0440` на `/proc/config.gz`.
+- Настраивает `/dev/cpuset/restricted/cpus` (`0-3`), `/dev/cpuset/foreground/cpus` (`0-7`), `sched_boost=0`, `sched_migration_cost_ns=200000`, `timer_migration=1` и узлы GED GPU (`gx_force_cpu_boost=0`, `boost_amp=1`, `dvfs_margin_value=15`, `gx_fb_dvfs_margin=150`).
+- Повторно выставляет параметры очередей `/sys/block/sd*/queue` (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`), виртуальной памяти (`swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`) и стека TCP (`tcp_congestion_control=cubic`, `tcp_ecn=2`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`, `tcp_fastopen=3`). Планировщик `noop` задан по умолчанию в ядре (`CONFIG_DEFAULT_IOSCHED="noop"`).
+
+### Демон профилей питания и привязки Bluetooth (`power_sync.sh`)
+
+`power_sync.sh` отслеживает изменения в `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) и `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) через Toybox `inotifyd` с маской `:cy` (`close_write` / `moved_to`), чтобы чтение настроек командой `settings get` не вызывало повторных срабатываний. При отсутствии `inotifyd` скрипт выполняет однократную синхронизацию и завершается; при раннем выходе `inotifyd` (< 10 секунд) применяется экспоненциальная пауза от 2 до 32 секунд с остановкой на 6-м быстром сбое подряд.
+
+Файлы состояния и антидребезга хранятся в `/dev/.power_sync_last` и `/dev/.power_sync_deferred`, а не в cgroupfs `/dev/cpuset`, где нельзя создавать обычные файлы. Приоритет переключения `/proc/sys/kernel/sched_power_profile`:
+
+| Настройка ColorOS | Профиль ядра | Лимит ядер PPM (`forcelimit_cpu_core`) | Запас GED GPU (`hal` / `gx_fb`) |
+| :--- | :---: | :--- | :---: |
+| `gt_mode_state_setting=1` | `3` (Режим GT) | `-1 -1 -1 -1 -1 -1` | `15` / `150` |
+| `super_powersave_mode_state=1` | `0` (Суперэнергосбережение) | `-1 -1 0 0 -1 -1` (Mid отключены) | `10` / `100` |
+| `low_power=1` | `1` (Энергосбережение) | `-1 -1 -1 -1 -1 -1` | `10` / `100` |
+| По умолчанию | `2` (Баланс) | `-1 -1 -1 -1 -1 -1` | `15` / `150` |
+
+В режиме `--sync-bt` и при изменении состояния Bluetooth скрипт переносит потоки `com.android.bluetooth` (`bt_a2dp_source_*`, `bt_stack_manage*`, `bta_media_*`, `BluetoothA2dp*`), службу `android.hardware.bluetooth@1.1-service-mediatek`, сервисы health/power/thermal HAL и `mtkfusionrild` в `/dev/cpuset/system-background`, фиксируя потоки на ядрах `0-3` (`taskset -p 0f`). Номера прерываний BT считываются динамически из `/proc/interrupts`:
+
+- `mtk btif tx dma irq` -> `01` (ядро 0)
+- `mtk btif rx dma irq` -> `02` (ядро 1)
+- `BTIF_WAKEUP_IRQ` -> `04` (ядро 2)
+- `mtk btif irq` и `BTCVSD_ISR_Handle` -> `08` (ядро 3)
+
+### Загрузка модулей (`neocore-modprobe`)
+
+Утилита ставится в `/system/bin/neocore-modprobe`, находит `modules.dep` в `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)` (или первом каталоге с `modules.dep`) и передаёт аргументы в `/system/bin/modprobe -d <dir>` либо в busybox `modprobe -d <MOD_BASE>`.
+
+```bash
+su -c neocore-modprobe ath9k_htc
+su -c neocore-modprobe can_raw
+su -c neocore-modprobe dvb_usb_rtl28xxu
+su -c neocore-modprobe snd_aloop
+su -c neocore-modprobe g_serial
+su -c neocore-modprobe algif_aead
+```
 
 ### Установка
 
-Прошейте архив `rmx3357-neocore-companion.zip` через KernelSU-Next Manager.
+Прошейте `rmx3357-neocore-companion.zip` через KernelSU-Next Manager или Magisk и перезагрузите смартфон.

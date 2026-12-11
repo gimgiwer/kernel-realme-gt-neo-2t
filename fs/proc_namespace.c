@@ -7,6 +7,7 @@
  * fs/namespace.c, thus here instead of fs/proc
  *
  */
+#include <linux/capability.h>
 #include <linux/mnt_namespace.h>
 #include <linux/nsproxy.h>
 #include <linux/security.h>
@@ -20,6 +21,14 @@
 
 #include "pnode.h"
 #include "internal.h"
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+static bool hide_sus_mounts(void)
+{
+	/* Mount managers need to find staging mounts before removing them. */
+	return !ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN);
+}
+#endif
 
 static __poll_t mounts_poll(struct file *file, poll_table *wait)
 {
@@ -106,7 +115,7 @@ static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	int err;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID))
+	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID) && hide_sus_mounts())
 		return 0;
 #endif
 
@@ -150,10 +159,10 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 #endif
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID))
+	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID) && hide_sus_mounts())
 		return 0;
 	parent_id = r->mnt_parent->mnt_id;
-	if (unlikely(parent_id >= DEFAULT_SUS_MNT_ID)) {
+	if (unlikely(parent_id >= DEFAULT_SUS_MNT_ID) && hide_sus_mounts()) {
 		struct mount *p = r->mnt_parent;
 		while (p && p->mnt_parent != p && p->mnt_id >= DEFAULT_SUS_MNT_ID)
 			p = p->mnt_parent;
@@ -231,7 +240,7 @@ static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	int err;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID))
+	if (unlikely(r->mnt_id >= DEFAULT_SUS_MNT_ID) && hide_sus_mounts())
 		return 0;
 #endif
 

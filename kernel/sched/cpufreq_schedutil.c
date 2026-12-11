@@ -128,6 +128,7 @@ void __attribute__((weak)) oplus_touch_set_high_frame_rate(int value) {}
 unsigned int sched_power_profile = SCHED_PROFILE_BALANCED;
 EXPORT_SYMBOL(sched_power_profile);
 static DEFINE_MUTEX(sched_profile_mutex);
+static atomic_t sched_profile_pending = ATOMIC_INIT(-1);
 
 static int __schedutil_set_up_rate_limit_us(int cpu, unsigned int rate_limit_us,
 					    bool force);
@@ -136,66 +137,52 @@ static int __schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_u
 int schedutil_set_up_rate_limit_us(int cpu, unsigned int rate_limit_us);
 int schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_us);
 
-void apply_sched_power_profile(unsigned int profile)
+static void apply_sched_power_profile_locked(unsigned int profile)
 {
-	bool can_sleep = !in_atomic() && !irqs_disabled();
-
-	if (profile >= SCHED_PROFILE_MAX)
-		return;
-
-	if (can_sleep)
-		mutex_lock(&sched_profile_mutex);
+	unsigned int up_us = sched_profiles[profile].up_rate_delay_us;
+	unsigned int down_little_us = sched_profiles[profile].down_rate_delay_little_us;
+	unsigned int down_mid_us = sched_profiles[profile].down_rate_delay_mid_us;
+	unsigned int down_prime_us = sched_profiles[profile].down_rate_delay_prime_us;
+#if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
+	struct ppm_limit_data core_limit[3];
+#endif
 
 	WRITE_ONCE(sched_little_eeff_cap_khz, sched_profiles[profile].little_cap_khz);
 	WRITE_ONCE(sched_mid_eeff_cap_khz,    sched_profiles[profile].mid_cap_khz);
 	WRITE_ONCE(sched_prime_eeff_cap_khz,  sched_profiles[profile].prime_cap_khz);
 	smp_store_release(&sched_power_profile, profile);
 
-	if (can_sleep) {
-		unsigned int up_us          = sched_profiles[profile].up_rate_delay_us;
-		unsigned int down_little_us = sched_profiles[profile].down_rate_delay_little_us;
-		unsigned int down_mid_us    = sched_profiles[profile].down_rate_delay_mid_us;
-		unsigned int down_prime_us  = sched_profiles[profile].down_rate_delay_prime_us;
-
-		/*
-		 * profile 0 (super power saving): mid cluster offline via PPM,
-		 * cuts VPROC2 rail to ~66 mA idle. All other profiles: full 8 cores.
-		 */
 #if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
-		struct ppm_limit_data core_limit[3];
-
-		if (profile == SCHED_PROFILE_SUPER_POWERSAVING) {
-			core_limit[0].min = -1;
-			core_limit[0].max = -1;
-			core_limit[1].min =  0;
-			core_limit[1].max =  0;
-			core_limit[2].min = -1;
-			core_limit[2].max = -1;
-		} else {
-			core_limit[0].min = -1;
-			core_limit[0].max = -1;
-			core_limit[1].min = -1;
-			core_limit[1].max = -1;
-			core_limit[2].min = -1;
-			core_limit[2].max = -1;
-		}
-		mt_ppm_forcelimit_cpu_core(3, core_limit);
+	/* Parking the mid cluster cuts VPROC2 idle draw. */
+	core_limit[0].min = -1;
+	core_limit[0].max = -1;
+	core_limit[1].min = profile == SCHED_PROFILE_SUPER_POWERSAVING ? 0 : -1;
+	core_limit[1].max = core_limit[1].min;
+	core_limit[2].min = -1;
+	core_limit[2].max = -1;
+	mt_ppm_forcelimit_cpu_core(3, core_limit);
 #endif
 
-		/* propagate rate limits to each policy in this cluster */
-		__schedutil_set_up_rate_limit_us(0, up_us, true);
-		__schedutil_set_down_rate_limit_us(0, down_little_us, true);
-		__schedutil_set_up_rate_limit_us(4, up_us, true);
-		__schedutil_set_down_rate_limit_us(4, down_mid_us, true);
-		__schedutil_set_up_rate_limit_us(7, up_us, true);
-		__schedutil_set_down_rate_limit_us(7, down_prime_us, true);
+	__schedutil_set_up_rate_limit_us(0, up_us, true);
+	__schedutil_set_down_rate_limit_us(0, down_little_us, true);
+	__schedutil_set_up_rate_limit_us(4, up_us, true);
+	__schedutil_set_down_rate_limit_us(4, down_mid_us, true);
+	__schedutil_set_up_rate_limit_us(7, up_us, true);
+	__schedutil_set_down_rate_limit_us(7, down_prime_us, true);
+	sugov_notify_eeff_cap_changed();
+	oplus_touch_set_high_frame_rate(profile == SCHED_PROFILE_SUPER_POWERSAVING ? 0 : 1);
+}
 
-		mutex_unlock(&sched_profile_mutex);
+void apply_sched_power_profile(unsigned int profile)
+{
+	if (profile >= SCHED_PROFILE_MAX)
+		return;
 
-		sugov_notify_eeff_cap_changed();
-
-		oplus_touch_set_high_frame_rate(profile == SCHED_PROFILE_SUPER_POWERSAVING ? 0 : 1);
-	}
+	mutex_lock(&sched_profile_mutex);
+	/* Any sysfs request already queued is older than this proc write. */
+	atomic_set(&sched_profile_pending, -1);
+	apply_sched_power_profile_locked(profile);
+	mutex_unlock(&sched_profile_mutex);
 }
 
 #if defined(OPLUS_FEATURE_SCHEDUTIL_USE_TL) && defined(CONFIG_SCHEDUTIL_USE_TL)
@@ -253,7 +240,7 @@ struct sugov_policy {
 /*
  * Per-cluster eeff ceiling for schedutil get_next_freq() hot path.
  * Reads first_cpu from cache to skip cpumask scan on every tick.
- * smp_load_acquire pairs with smp_store_release in apply_sched_power_profile()
+ * smp_load_acquire pairs with smp_store_release in the profile update
  * so all three cluster caps are visible atomically after a profile switch.
  */
 static __always_inline unsigned int
@@ -297,9 +284,10 @@ sugov_apply_eeff_cap(struct sugov_policy *sg_policy, unsigned int freq)
 		return freq;
 	}
 
-	if (!cap || freq <= cap)
+	if (!cap)
 		return freq;
 
+	/* SSPM can round the request up after this check. */
 	if (likely(policy && policy->freq_table)) {
 		int idx = cpufreq_frequency_table_target(policy,
 							 (unsigned int)cap,
@@ -1249,16 +1237,15 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 static struct governor_attr up_rate_limit_us = __ATTR_RW(up_rate_limit_us);
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 
-static atomic_t sched_profile_pending = ATOMIC_INIT(-1);
-
 static void sched_profile_work_fn(struct work_struct *work)
 {
 	int profile;
 
-	while ((profile = atomic_xchg(&sched_profile_pending, -1)) >= 0) {
-		if (profile < SCHED_PROFILE_MAX)
-			apply_sched_power_profile((unsigned int)profile);
-	}
+	mutex_lock(&sched_profile_mutex);
+	profile = atomic_xchg(&sched_profile_pending, -1);
+	if (profile >= 0)
+		apply_sched_power_profile_locked((unsigned int)profile);
+	mutex_unlock(&sched_profile_mutex);
 }
 
 static DECLARE_WORK(sched_profile_work, sched_profile_work_fn);

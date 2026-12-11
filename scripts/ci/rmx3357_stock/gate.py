@@ -5,7 +5,7 @@
 
 Ordinary CI exercises synthetic cases; a successful source build is not a
 release approval. An explicit stock tag must pass the real gate before upload.
-The kernel command prints exactly the SHA-256 of the verified five-file build
+The kernel command prints exactly the SHA-256 of the verified profile-specific build
 manifest. Pass it as --companion-for HEX after packaging, with the original
 candidate under out/modules_dl; that command prints the verified ZIP digest.
 CI binds both receipts to this run's stock main commit, then rechecks the
@@ -68,7 +68,9 @@ def regular(path):
     return path
 
 
-def manifest(out):
+def manifest(out, *, release=False):
+    if release:
+        require(not (out / BOOTS[1]).exists(), "unexpected permissive image")
     raw = regular(out / "SHA256SUMS.txt").read_bytes()
     checks = {}
     for line in raw.decode("ascii").split("\n")[:-1]:
@@ -78,7 +80,17 @@ def manifest(out):
             "invalid manifest entry",
         )
         checks[match[2]] = match[1]
+    if release:
+        require(
+            raw.endswith(b"\n") and checks.keys() == ASSETS - {BOOTS[1]},
+            "incomplete release manifest",
+        )
+        return verify_files(out, raw, checks)
     require(raw.endswith(b"\n") and checks.keys() == ASSETS, "incomplete manifest")
+    return verify_files(out, raw, checks)
+
+
+def verify_files(out, raw, checks):
     require(checks[STOCK] == STOCK_SHA, "wrong stock rollback image")
     for name in sorted(checks):
         require(
@@ -203,9 +215,9 @@ def check_crc(core, ids, expected):
     require(sha("".join(rows).encode()) == expected, "stock module CRC mismatch")
 
 
-def kernels(out):
+def kernels(out, *, release=False):
     packed = (out / "Image.gz").read_bytes()
-    for name in BOOTS:
+    for name in BOOTS[:1] if release else BOOTS:
         boot = (out / name).read_bytes()
         require(boot_kernel(boot) == packed, "boot kernel differs from Image.gz")
         require(
@@ -243,9 +255,9 @@ def check_module_order(out, prefix, actual):
     )
 
 
-def kernel(out):
-    receipt = manifest(out)
-    image = image_bytes(kernels(out))
+def kernel(out, *, release=False):
+    receipt = manifest(out, release=release)
+    image = image_bytes(kernels(out, release=release))
     off = offsets(out / "System.map")
     pos = off["vermagic"]
     require(0 < pos < len(image), "invalid vermagic offset")
@@ -281,9 +293,19 @@ def kernel(out):
     return receipt
 
 
-def companion(out, receipt):
+def companion(out, receipt, *, release=False):
     folder = out / "modules_dl"
+    if release:
+        require(
+            manifest(folder, release=True) == receipt,
+            "not this run's release kernel manifest",
+        )
+        return verify_package(out, folder)
     require(manifest(folder) == receipt, "not this run's kernel manifest")
+    return verify_package(out, folder)
+
+
+def verify_package(out, folder):
     package = regular(out / ZIP)
     compare_modules(folder / ARCHIVE, package)
     return stream_hash(package.open("rb"))
@@ -358,12 +380,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--companion-for", metavar="MANIFEST_SHA256")
+    parser.add_argument("--release", action="store_true", help="require Enforcing only")
     args = parser.parse_args()
     try:
         if args.companion_for is None:
-            print(kernel(args.out))
+            print(kernel(args.out, release=args.release))
         else:
-            print(companion(args.out, args.companion_for))
+            print(companion(args.out, args.companion_for, release=args.release))
     except (
         OSError,
         ValueError,

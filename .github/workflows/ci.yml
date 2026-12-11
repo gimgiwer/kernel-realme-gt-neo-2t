@@ -76,13 +76,20 @@ jobs:
               - '.github/workflows/ci.yml'
 
   build-kernel:
-    name: AArch64 Kernel Build
+    name: AArch64 Kernel Build (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(github.ref_type == 'tag' && '["release","development"]' || '["development"]') }}
+    env:
+      PROFILE: ${{ matrix.profile }}
     needs: detect-changes
     if: needs.detect-changes.outputs.kernel == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
-      stock_manifest: ${{ steps.stock.outputs.manifest }}
+      release_manifest: ${{ steps.stock.outputs.release_manifest }}
+      development_manifest: ${{ steps.stock.outputs.development_manifest }}
       stock_commit: ${{ steps.stock.outputs.commit }}
     steps:
       - name: Checkout Kernel Source
@@ -223,9 +230,9 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/ccache
-          key: ccache-kernel-${{ runner.os }}-${{ hashFiles('arch/arm64/configs/**', 'Makefile') }}
+          key: ccache-kernel-${{ runner.os }}-${{ matrix.profile }}-${{ hashFiles('arch/arm64/configs/**', 'Makefile') }}
           restore-keys: |
-            ccache-kernel-${{ runner.os }}-
+            ccache-kernel-${{ runner.os }}-${{ matrix.profile }}-
 
       - name: Configure Ccache
         env:
@@ -242,6 +249,7 @@ jobs:
       - name: Build Kernel
         env:
           OUT_DIR: ${{ github.workspace }}/out
+          NEOCORE_BUILD_PROFILE: ${{ matrix.profile }}
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_COMPILERCHECK: content
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,locale
@@ -260,14 +268,20 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out)
+          flags=()
+          if [[ "$PROFILE" == release ]]; then
+            flags+=(--release)
+          else
+            grep -qx CONFIG_SECURITY_SELINUX_DEVELOP=y out/.config
+          fi
+          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out "${flags[@]}")
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          printf 'manifest=%s\ncommit=%s\n' "$digest" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          printf '%s_manifest=%s\ncommit=%s\n' "$PROFILE" "$digest" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Upload Kernel Candidate (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rmx3357-neocore-candidate
+          name: rmx3357-neocore-candidate-${{ matrix.profile }}
           path: |
             out/boot-rmx3357-neocore.img
             out/boot-rmx3357-neocore-permissive.img
@@ -279,9 +293,16 @@ jobs:
           if-no-files-found: error
 
   build-companion:
-    name: Package Companion Module
+    name: Package Companion Module (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(github.ref_type == 'tag' && '["release","development"]' || '["development"]') }}
+    env:
+      PROFILE: ${{ matrix.profile }}
     outputs:
-      stock_zip: ${{ steps.stock-zip.outputs.digest }}
+      release_zip: ${{ steps.stock-zip.outputs.release_zip }}
+      development_zip: ${{ steps.stock-zip.outputs.development_zip }}
       stock_base: ${{ steps.package.outputs.live_tag }}
       stock_base_digest: ${{ steps.package.outputs.live_digest }}
     needs: [detect-changes, build-kernel]
@@ -295,7 +316,8 @@ jobs:
         needs.detect-changes.outputs.companion == 'true')) &&
       (github.ref_type != 'tag' || (needs.build-kernel.result == 'success' &&
        needs.build-kernel.outputs.stock_commit == github.sha &&
-       needs.build-kernel.outputs.stock_manifest != '')) &&
+       needs.build-kernel.outputs.release_manifest != '' &&
+       needs.build-kernel.outputs.development_manifest != '')) &&
       (needs.detect-changes.outputs.companion == 'true' ||
        needs.detect-changes.outputs.kernel == 'true' ||
        startsWith(github.ref, 'refs/tags/v') ||
@@ -330,7 +352,7 @@ jobs:
         if: needs.build-kernel.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore-candidate
+          name: rmx3357-neocore-candidate-${{ matrix.profile }}
           path: out/modules_dl
 
       - name: Fetch Latest Release Modules Fallback
@@ -351,7 +373,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           KERNEL_BUILD_RESULT: ${{ needs.build-kernel.result }}
-          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
+          STOCK_MANIFEST: ${{ needs.build-kernel.outputs[format('{0}_manifest', matrix.profile)] }}
         run: |
           mkdir -p out
           STAGING_DIR="out/companion_staging"
@@ -425,9 +447,14 @@ jobs:
             [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             printf 'live_tag=%s\nlive_digest=%s\n' "$LIVE_VERSION" "$DIGEST" >> "$GITHUB_OUTPUT"
           fi
-          # Only rewrite the copy inside the candidate package.
+          # Development modules must not auto-update from the release feed.
+          ASSET="$ZIP"
+          if [[ "$REF_TYPE" == tag && "$PROFILE" == development ]]; then
+            ASSET=rmx3357-neocore-companion-dev.zip
+            sed -i '/^updateJson=/d; /^name=/s/$/ (Development)/' "$STAGING_DIR/module.prop"
+          fi
           jq -n --arg version "$MOD_VERSION" --argjson code "$MOD_VERCODE" \
-            --arg url "$BASE_URL/$MOD_VERSION/$ZIP" \
+            --arg url "$BASE_URL/$MOD_VERSION/$ASSET" \
             '{version: $version, versionCode: $code, zipUrl: $url}' > "$STAGING_DIR/update.json"
           (cd "$STAGING_DIR" && zip -r9 ../../out/rmx3357-neocore-companion.zip . -x "*.git*")
           for file in module.prop update.json; do
@@ -440,17 +467,21 @@ jobs:
         id: stock-zip
         if: github.ref_type == 'tag'
         env:
-          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
+          STOCK_MANIFEST: ${{ needs.build-kernel.outputs[format('{0}_manifest', matrix.profile)] }}
         run: |
           set -euo pipefail
-          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out --companion-for "$STOCK_MANIFEST")
+          flags=()
+          if [[ "$PROFILE" == release ]]; then
+            flags+=(--release)
+          fi
+          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out --companion-for "$STOCK_MANIFEST" "${flags[@]}")
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf '%s_zip=%s\n' "$PROFILE" "$digest" >> "$GITHUB_OUTPUT"
 
       - name: Upload Companion Candidate (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rmx3357-neocore-companion-candidate
+          name: rmx3357-neocore-companion-candidate-${{ matrix.profile }}
           path: out/rmx3357-neocore-companion.zip
           retention-days: 14
           if-no-files-found: error
@@ -463,48 +494,71 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') &&
       github.repository == 'gimgiwer/kernel-realme-gt-neo-2t' &&
       needs.build-kernel.outputs.stock_commit == github.sha &&
-      needs.build-kernel.outputs.stock_manifest != '' &&
-      needs.build-companion.outputs.stock_zip != ''
+      needs.build-kernel.outputs.release_manifest != '' &&
+      needs.build-kernel.outputs.development_manifest != '' &&
+      needs.build-companion.outputs.release_zip != '' &&
+      needs.build-companion.outputs.development_zip != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Download Kernel Artifacts
+      - name: Download release Kernel Artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore-candidate
-          path: release_assets
+          name: rmx3357-neocore-candidate-release
+          path: release
 
-      - name: Download Companion Artifact
+      - name: Download release Companion Artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore-companion-candidate
-          path: release_assets
+          name: rmx3357-neocore-companion-candidate-release
+          path: release
 
-      - name: Verify immutable candidate receipts before generating release checksums
+      - name: Download development Kernel Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rmx3357-neocore-candidate-development
+          path: development
+
+      - name: Download development Companion Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rmx3357-neocore-companion-candidate-development
+          path: development
+
+      - name: Verify both kernel manifests and matching companion receipts
         env:
-          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
-          STOCK_ZIP: ${{ needs.build-companion.outputs.stock_zip }}
+          RELEASE_MANIFEST: ${{ needs.build-kernel.outputs.release_manifest }}
+          RELEASE_ZIP: ${{ needs.build-companion.outputs.release_zip }}
+          DEV_MANIFEST: ${{ needs.build-kernel.outputs.development_manifest }}
+          DEV_ZIP: ${{ needs.build-companion.outputs.development_zip }}
         run: |
           set -euo pipefail
-          cd release_assets
-          [[ "$STOCK_MANIFEST" =~ ^[0-9a-f]{64}$ && "$STOCK_ZIP" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  SHA256SUMS.txt\n%s  rmx3357-neocore-companion.zip\n' \
-            "$STOCK_MANIFEST" "$STOCK_ZIP" | sha256sum --strict -c -
-          sha256sum --strict -c SHA256SUMS.txt
+          verify_candidate() (
+            cd "$1"
+            [[ "$2" =~ ^[0-9a-f]{64}$ && "$3" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  SHA256SUMS.txt\n%s  rmx3357-neocore-companion.zip\n' "$2" "$3" | sha256sum --strict -c -
+            sha256sum --strict -c SHA256SUMS.txt
+          )
+          verify_candidate release "$RELEASE_MANIFEST" "$RELEASE_ZIP"
+          verify_candidate development "$DEV_MANIFEST" "$DEV_ZIP"
+          [[ ! -e release/boot-rmx3357-neocore-permissive.img ]]
+          cmp release/boot-rmx3357-stock-500.img development/boot-rmx3357-stock-500.img
 
-      - name: Generate Release Checksums
+      - name: Stage both profiles and generate release checksums
         run: |
+          set -euo pipefail
+          mkdir release_assets
+          cp release/{boot-rmx3357-neocore.img,boot-rmx3357-stock-500.img,rmx3357-neocore-companion.zip,rmx3357-neocore-modules.tar.gz,Image.gz} release_assets/
           cd release_assets
-          sha256sum \
-            boot-rmx3357-neocore.img \
-            boot-rmx3357-neocore-permissive.img \
-            boot-rmx3357-stock-500.img \
-            rmx3357-neocore-companion.zip \
-            rmx3357-neocore-modules.tar.gz \
-            Image.gz > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          cp ../development/boot-rmx3357-neocore.img boot-rmx3357-neocore-dev.img
+          cp ../development/boot-rmx3357-neocore-permissive.img boot-rmx3357-neocore-dev-permissive.img
+          cp ../development/rmx3357-neocore-companion.zip rmx3357-neocore-companion-dev.zip
+          cp ../development/rmx3357-neocore-modules.tar.gz rmx3357-neocore-modules-dev.tar.gz
+          cp ../development/Image.gz Image-dev.gz
+          sha256sum -- *.img *.zip *.gz > SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
 
       - name: Refuse existing releases and stale publication base
         env:
@@ -574,9 +628,13 @@ jobs:
           generate_release_notes: false
           files: |
             release_assets/boot-rmx3357-neocore.img
-            release_assets/boot-rmx3357-neocore-permissive.img
             release_assets/boot-rmx3357-stock-500.img
             release_assets/rmx3357-neocore-companion.zip
             release_assets/rmx3357-neocore-modules.tar.gz
             release_assets/Image.gz
+            release_assets/boot-rmx3357-neocore-dev.img
+            release_assets/boot-rmx3357-neocore-dev-permissive.img
+            release_assets/rmx3357-neocore-companion-dev.zip
+            release_assets/rmx3357-neocore-modules-dev.tar.gz
+            release_assets/Image-dev.gz
             release_assets/SHA256SUMS.txt

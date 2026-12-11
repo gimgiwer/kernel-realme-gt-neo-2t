@@ -31,12 +31,18 @@ Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **Media
 | File | Description |
 | :--- | :--- |
 | `boot-rmx3357-neocore.img` | 32 MiB fastboot boot image for stock ColorOS / realme UI in **SELinux Enforcing** mode (`phx_rus_conf.main_on=0 kernelsu.force_feature=kernel_umount:1`). |
-| `boot-rmx3357-neocore-permissive.img` | 32 MiB fastboot boot image in **SELinux Permissive** mode (`androidboot.selinux=permissive enforcing=0 phx_rus_conf.main_on=0 kernelsu.force_feature=kernel_umount:1`) for custom ROM bring-up and testing. |
 | `boot-rmx3357-stock-500.img` | Stock `RMX3357_13.1.0.500(CN01)` rollback boot image. |
 | `rmx3357-neocore-companion.zip` | KernelSU-Next / Magisk companion module (`service.sh`, `power_sync.sh`, `system.prop`, `/system/bin/neocore-modprobe`, and stripped `.ko` modules). |
 | `rmx3357-neocore-modules.tar.gz` | Stripped loadable `=m` kernel modules and `depmod` index under `lib/modules/<krel>/`. |
 | `Image.gz` | Standalone compressed ARM64 kernel image for AnyKernel3 installers or manual repacking. |
-| `SHA256SUMS.txt` | SHA-256 manifest covering all six payload files above. |
+| `boot-rmx3357-neocore-dev.img` | Development kernel with SELinux Enforcing. |
+| `boot-rmx3357-neocore-dev-permissive.img` | Development kernel with SELinux Permissive for debugging only. |
+| `rmx3357-neocore-companion-dev.zip` | Companion for both development images. Update manually with the matching kernel. |
+| `rmx3357-neocore-modules-dev.tar.gz` | Loadable modules for the development kernel. |
+| `Image-dev.gz` | Compressed development kernel. |
+| `SHA256SUMS.txt` | SHA-256 checksums for all ten files. |
+
+Use the kernel and companion from the same release and profile. Local builds default to the development profile. To build the release profile locally, set `NEOCORE_BUILD_PROFILE=release` and use a separate `OUT_DIR`.
 
 ### Quick start and rollback
 
@@ -53,7 +59,7 @@ Unlock the bootloader and back up your stock `boot.img` before flashing.
    fastboot flash boot boot-rmx3357-neocore.img
 
    # Custom ROM bring-up / testing (SELinux Permissive)
-   fastboot flash boot boot-rmx3357-neocore-permissive.img
+   fastboot flash boot boot-rmx3357-neocore-dev-permissive.img
    ```
    `phx_rus_conf.main_on=0` disables the Phoenix boot watchdog directly, so stock firmware boots in SELinux Enforcing mode without watchdog panics.
 3. Reboot and install root tools:
@@ -170,7 +176,7 @@ export CLANG_PATH=/path/to/clang-r416183b/bin
 ./scripts/build/build_kernel.sh
 ```
 
-`scripts/build/build_kernel.sh` (symlinked at `tools/build_kernel.sh`) verifies the SHA-256 digests of `scripts/build/boot-rmx3357-stock-500.img` and `scripts/build/magiskboot`, applies `scripts/build/patches/*.patch` to `../vendor` idempotently, merges `stock.config` with `custom_rmx3357.config`, builds `Image.gz` and `modules`, validates KABI struct offsets/sizes with `pahole` and touchpanel linkage with `llvm-nm`, stages stripped `.ko` modules into `out/rmx3357-neocore-modules.tar.gz`, repacks both `out/boot-rmx3357-neocore.img` and `out/boot-rmx3357-neocore-permissive.img`, copies `out/boot-rmx3357-stock-500.img`, and writes `out/SHA256SUMS.txt`.
+`scripts/build/build_kernel.sh` (symlinked at `tools/build_kernel.sh`) verifies the SHA-256 digests of `scripts/build/boot-rmx3357-stock-500.img` and `scripts/build/magiskboot`, applies the vendor patches, and merges `stock.config` with `custom_rmx3357.config`. Release builds also apply and verify `release_rmx3357.config`. The script builds `Image.gz` and the modules, checks KABI and touchpanel linkage, packs the modules tarball, and writes the boot images and `SHA256SUMS.txt` to `OUT_DIR`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `detect-changes`, `build-kernel`, `build-companion` (`bash -n` and `shellcheck -s sh` checks plus bundling `rmx3357-neocore-modules.tar.gz` into `rmx3357-neocore-companion.zip`), and `publish` on `v*` tags.
 
@@ -209,12 +215,18 @@ Realme labels the public kernel base OS 13.0.0. NeoCore adapts that base to `RMX
 | Файл | Назначение |
 | :--- | :--- |
 | `boot-rmx3357-neocore.img` | Образ `boot` (32 МБ) для стоковой ColorOS / realme UI в режиме **SELinux Enforcing** (`phx_rus_conf.main_on=0 kernelsu.force_feature=kernel_umount:1`). |
-| `boot-rmx3357-neocore-permissive.img` | Образ `boot` (32 МБ) в режиме **SELinux Permissive** (`androidboot.selinux=permissive enforcing=0 phx_rus_conf.main_on=0 kernelsu.force_feature=kernel_umount:1`) для отладки и запуска кастомных ROM. |
 | `boot-rmx3357-stock-500.img` | Стоковый образ `RMX3357_13.1.0.500(CN01)` для отката. |
 | `rmx3357-neocore-companion.zip` | Модуль-компаньон для KernelSU-Next / Magisk (`service.sh`, `power_sync.sh`, `system.prop`, `/system/bin/neocore-modprobe` и дерево модулей `.ko`). |
 | `rmx3357-neocore-modules.tar.gz` | Очищенные от отладочных символов модули ядра (`=m`) с индексом `depmod` в каталоге `lib/modules/<krel>/`. |
 | `Image.gz` | Сжатый образ ядра ARM64 для установщиков AnyKernel3 или ручной перепаковки. |
-| `SHA256SUMS.txt` | Контрольные суммы SHA-256 для шести указанных выше файлов. |
+| `boot-rmx3357-neocore-dev.img` | Отладочное ядро с SELinux Enforcing. |
+| `boot-rmx3357-neocore-dev-permissive.img` | Отладочное ядро с SELinux Permissive. Используйте только для диагностики. |
+| `rmx3357-neocore-companion-dev.zip` | Компаньон для обоих отладочных образов. Обновляйте вручную вместе с ядром. |
+| `rmx3357-neocore-modules-dev.tar.gz` | Загружаемые модули отладочного ядра. |
+| `Image-dev.gz` | Сжатое отладочное ядро. |
+| `SHA256SUMS.txt` | Контрольные суммы SHA-256 всех десяти файлов. |
+
+Используйте ядро и компаньон одного профиля из одного релиза. Локальная сборка по умолчанию использует профиль разработки. Для сборки релизного профиля задайте `NEOCORE_BUILD_PROFILE=release` и отдельный `OUT_DIR`.
 
 ### Быстрая установка и возврат на сток
 
@@ -231,7 +243,7 @@ Realme labels the public kernel base OS 13.0.0. NeoCore adapts that base to `RMX
    fastboot flash boot boot-rmx3357-neocore.img
 
    # Тестирование и отладка кастомных ROM (SELinux Permissive)
-   fastboot flash boot boot-rmx3357-neocore-permissive.img
+   fastboot flash boot boot-rmx3357-neocore-dev-permissive.img
    ```
    Параметр `phx_rus_conf.main_on=0` отключает сторожевой таймер Phoenix без перевода SELinux в режим Permissive.
 3. Перезагрузитесь и установите менеджер root:
@@ -348,7 +360,7 @@ export CLANG_PATH=/path/to/clang-r416183b/bin
 ./scripts/build/build_kernel.sh
 ```
 
-Скрипт `scripts/build/build_kernel.sh` (симлинк в `tools/build_kernel.sh`) сверяет SHA-256 файлов `scripts/build/boot-rmx3357-stock-500.img` и `scripts/build/magiskboot`, идемпотентно накладывает патчи из `scripts/build/patches/*.patch` на `../vendor`, объединяет `stock.config` с `custom_rmx3357.config`, собирает `Image.gz` и `modules`, проверяет KABI через `pahole` и `llvm-nm`, упаковывает модули в `out/rmx3357-neocore-modules.tar.gz`, пересобирает `out/boot-rmx3357-neocore.img` и `out/boot-rmx3357-neocore-permissive.img`, копирует `out/boot-rmx3357-stock-500.img` и формирует `out/SHA256SUMS.txt`.
+Скрипт `scripts/build/build_kernel.sh` (симлинк в `tools/build_kernel.sh`) сверяет SHA-256 стокового `boot.img` и `magiskboot`, применяет патчи к vendor и объединяет `stock.config` с `custom_rmx3357.config`. Для релиза он также применяет и проверяет `release_rmx3357.config`. Скрипт собирает `Image.gz` и модули, проверяет KABI и символ тачскрина, упаковывает модули и записывает образы загрузки и `SHA256SUMS.txt` в `OUT_DIR`.
 
 Пайплайн GitHub Actions (`.github/workflows/ci.yml`) включает задания `detect-changes`, `build-kernel`, `build-companion` (проверка скриптов через `bash -n` и `shellcheck -s sh`, добавление `rmx3357-neocore-modules.tar.gz` в `rmx3357-neocore-companion.zip`) и `publish` при пуше тегов `v*`.
 

@@ -142,6 +142,22 @@ cd "$SRC_ROOT"
 
 DEFCONFIG_BASE="${DEFCONFIG_BASE:-arch/arm64/configs/stock.config}"
 CONFIG_FRAGMENT="${CONFIG_FRAGMENT:-arch/arm64/configs/custom_rmx3357.config}"
+NEOCORE_BUILD_PROFILE="${NEOCORE_BUILD_PROFILE:-development}"
+CONFIG_FRAGMENTS=("$CONFIG_FRAGMENT")
+case "$NEOCORE_BUILD_PROFILE" in
+    development) ;;
+    release)
+        if [ -e "$OUT_DIR/boot-rmx3357-neocore-permissive.img" ]; then
+            echo "::error::Use a separate OUT_DIR for the release build"
+            exit 1
+        fi
+        CONFIG_FRAGMENTS+=(arch/arm64/configs/release_rmx3357.config)
+        ;;
+    *)
+        echo "::error::Unknown NeoCore build profile: $NEOCORE_BUILD_PROFILE"
+        exit 1
+        ;;
+esac
 
 if [ ! -f "$DEFCONFIG_BASE" ]; then
     echo "::error::Base defconfig not found: $DEFCONFIG_BASE"
@@ -153,8 +169,29 @@ if [ ! -f "$CONFIG_FRAGMENT" ]; then
     exit 1
 fi
 
-ARCH="$ARCH" scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" "$DEFCONFIG_BASE" "$CONFIG_FRAGMENT"
+ARCH="$ARCH" scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" "$DEFCONFIG_BASE" "${CONFIG_FRAGMENTS[@]}"
 make "${MAKE_VARS[@]}" olddefconfig
+if [ "$NEOCORE_BUILD_PROFILE" = release ]; then
+    # Kconfig dependencies can override fragments. Check the resolved settings.
+    while IFS= read -r setting; do
+        case "$setting" in
+            '# CONFIG_'*' is not set')
+                symbol="${setting#\# }"
+                symbol="${symbol% is not set}"
+                if grep -q "^${symbol}=" "$OUT_DIR/.config"; then
+                    echo "::error::Release kernel enables $symbol"
+                    exit 1
+                fi
+                ;;
+            CONFIG_*)
+                if ! grep -Fxq "$setting" "$OUT_DIR/.config"; then
+                    echo "::error::Release kernel requires $setting"
+                    exit 1
+                fi
+                ;;
+        esac
+    done < arch/arm64/configs/release_rmx3357.config
+fi
 echo "::endgroup::"
 
 # Kernel compilation
@@ -292,8 +329,12 @@ if [ -n "$KSU_FORCE_FEATURES" ]; then
     CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE kernelsu.force_feature=$KSU_FORCE_FEATURES"
 fi
 
-repack_boot_image "$OUT_DIR/boot-rmx3357-neocore.img" "$CMDLINE_ENFORCING"
-repack_boot_image "$OUT_DIR/boot-rmx3357-neocore-permissive.img" "$CMDLINE_PERMISSIVE"
+BOOT_IMAGES=(boot-rmx3357-neocore.img)
+repack_boot_image "$OUT_DIR/${BOOT_IMAGES[0]}" "$CMDLINE_ENFORCING"
+if [ "$NEOCORE_BUILD_PROFILE" = development ]; then
+    BOOT_IMAGES+=(boot-rmx3357-neocore-permissive.img)
+    repack_boot_image "$OUT_DIR/${BOOT_IMAGES[1]}" "$CMDLINE_PERMISSIVE"
+fi
 
 # Stock Fastboot rollback boot image
 cp "$BOOT_TEMPLATE" "$OUT_DIR/boot-rmx3357-stock-500.img"
@@ -302,8 +343,7 @@ echo "Prepared stock rollback boot: $OUT_DIR/boot-rmx3357-stock-500.img ($(stat 
 (
     cd "$OUT_DIR"
     sha256sum \
-        boot-rmx3357-neocore.img \
-        boot-rmx3357-neocore-permissive.img \
+        "${BOOT_IMAGES[@]}" \
         boot-rmx3357-stock-500.img \
         Image.gz \
         rmx3357-neocore-modules.tar.gz > SHA256SUMS.txt

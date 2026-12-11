@@ -64,9 +64,9 @@ class Stock(unittest.TestCase):
         changes.start()
         self.addCleanup(changes.stop)
 
-    def checks(self):
+    def checks(self, assets=g.ASSETS):
         data = "".join(
-            f"{g.sha((self.out / f).read_bytes())}  {f}\n" for f in sorted(g.ASSETS)
+            f"{g.sha((self.out / f).read_bytes())}  {f}\n" for f in sorted(assets)
         )
         (self.out / "SHA256SUMS.txt").write_text(data)
         return g.sha(data.encode())
@@ -132,6 +132,31 @@ class Stock(unittest.TestCase):
         self.assertEqual(
             g.companion(self.root, receipt), g.sha((self.root / g.ZIP).read_bytes())
         )
+
+    def test_release_only_enforcing(self):
+        self.stage()
+        (self.out / g.BOOTS[1]).unlink()
+        receipt = self.checks(g.ASSETS - {g.BOOTS[1]})
+        self.assertEqual(g.kernel(self.out, release=True), receipt)
+        self.assertEqual(
+            g.companion(self.root, receipt, release=True),
+            g.sha((self.root / g.ZIP).read_bytes()),
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete manifest"):
+            g.kernel(self.out)
+
+    def test_release_rejects_extra_permissive_image(self):
+        self.stage()
+        self.checks(g.ASSETS - {g.BOOTS[1]})
+        with self.assertRaisesRegex(ValueError, "unexpected permissive"):
+            g.kernel(self.out, release=True)
+
+    def test_release_rejects_renamed_permissive_image(self):
+        self.stage()
+        (self.out / g.BOOTS[1]).replace(self.out / g.BOOTS[0])
+        self.checks(g.ASSETS - {g.BOOTS[1]})
+        with self.assertRaisesRegex(ValueError, "wrong boot profile"):
+            g.kernel(self.out, release=True)
 
     def test_missing_real_stock_exports(self):
         self.stage(profile=False)

@@ -51,7 +51,7 @@ dalvik.vm.dex2oat64.enabled=true
 `service.sh` waits for `sys.boot_completed=1` plus 5 seconds, runs one-shot system configuration, invokes `power_sync.sh --sync-bt`, and starts `power_sync.sh` in the background if not already running:
 
 - Stops MediaTek and ColorOS loggers (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), disables `persist.sys.hans.enable`, `sys.hans.enable`, and `persist.vendor.aee.log.status`, and silences `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Keeps `oiface` running for game frame pacing and GPU DVFS.
-- Enables `kernel.unprivileged_bpf_disabled=1`, VFS link protections (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`), and `root:system` `0440` permissions on `/proc/config.gz`.
+- Enables VFS link protections (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) and sets `/proc/config.gz` to `root:system` with mode `0440`.
 - Sets `/dev/cpuset/restricted/cpus` (`0-3`), `/dev/cpuset/foreground/cpus` (`0-7`), `sched_boost=0`, `sched_migration_cost_ns=200000`, `timer_migration=1`, and GED GPU nodes (`gx_force_cpu_boost=0`, `boost_amp=1`, `dvfs_margin_value=15`, `gx_fb_dvfs_margin=150`).
 - Reapplies UFS `/sys/block/sd*/queue` settings (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`), VM sysctls (`swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`), and TCP settings (`tcp_congestion_control=cubic`, `tcp_ecn=2`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`, `tcp_fastopen=3`). The default `noop` I/O scheduler is built into the kernel (`CONFIG_DEFAULT_IOSCHED="noop"`).
 
@@ -141,7 +141,7 @@ dalvik.vm.dex2oat64.enabled=true
 `service.sh` ждёт `sys.boot_completed=1` и 5 секунд, выполняет однократную настройку системы, вызывает `power_sync.sh --sync-bt` и запускает фоновый процесс `power_sync.sh`:
 
 - Останавливает логгеры MediaTek и ColorOS (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), отключает `persist.sys.hans.enable`, `sys.hans.enable` и `persist.vendor.aee.log.status`, глушит `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Служба `oiface` остаётся активной для игрового фреймпейсинга и GPU DVFS.
-- Включает `kernel.unprivileged_bpf_disabled=1`, защиту ссылок и FIFO в VFS (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) и выставляет права `root:system` `0440` на `/proc/config.gz`.
+- Включает защиту ссылок и FIFO в VFS (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) и выставляет права `root:system` `0440` на `/proc/config.gz`.
 - Настраивает `/dev/cpuset/restricted/cpus` (`0-3`), `/dev/cpuset/foreground/cpus` (`0-7`), `sched_boost=0`, `sched_migration_cost_ns=200000`, `timer_migration=1` и узлы GED GPU (`gx_force_cpu_boost=0`, `boost_amp=1`, `dvfs_margin_value=15`, `gx_fb_dvfs_margin=150`).
 - Повторно выставляет параметры очередей `/sys/block/sd*/queue` (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`), виртуальной памяти (`swappiness=100`, `watermark_scale_factor=150`, `vfs_cache_pressure=100`) и стека TCP (`tcp_congestion_control=cubic`, `tcp_ecn=2`, `tcp_slow_start_after_idle=0`, `tcp_autocorking=0`, `tcp_fastopen=3`). Планировщик `noop` задан по умолчанию в ядре (`CONFIG_DEFAULT_IOSCHED="noop"`).
 

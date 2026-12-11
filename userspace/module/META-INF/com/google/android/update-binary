@@ -74,7 +74,7 @@ if [ -d "$MODPATH/system" ]; then
 fi
 
 ui_print "- Installing NeoCore Companion..."
-ui_print "- service: debloat, unprivileged BPF lock, low-latency TCP"
+ui_print "- service: debloat and low-latency TCP"
 ui_print "- power_sync: event-driven power profile & BT affinity bridge"
 if [ -d "$MODPATH/modules/lib/modules" ]; then
   ui_print "- modules: packaged kernel modules (use neocore-modprobe <mod>)"

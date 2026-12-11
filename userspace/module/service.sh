@@ -33,8 +33,8 @@ esac
 
     write_node /proc/perfmgr/boost_ctrl/eas_ctrl/sched_boost 0
 
-    # Kernel & VFS hardening
-    write_node /proc/sys/kernel/unprivileged_bpf_disabled 1
+    # App Freeze opens pinned BPF maps from system_server on this kernel.
+    # Changing unprivileged_bpf_disabled blocks that access.
     write_node /proc/sys/fs/protected_symlinks 1
     write_node /proc/sys/fs/protected_hardlinks 1
     write_node /proc/sys/fs/protected_fifos 2

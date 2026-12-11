@@ -282,16 +282,12 @@ jobs:
             exit 0
           fi
           gh release download --pattern "rmx3357-neocore-modules.tar.gz" --pattern "SHA256SUMS.txt" --dir out/modules_dl
-          if [ ! -f out/modules_dl/SHA256SUMS.txt ]; then
-            echo "::error::SHA256SUMS.txt missing from latest release; refusing unverified modules tarball"
-            exit 1
-          fi
-          (cd out/modules_dl && grep '  rmx3357-neocore-modules.tar.gz$' SHA256SUMS.txt | sha256sum -c -)
 
       - name: Package Companion Module
         env:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
+          KERNEL_BUILD_RESULT: ${{ needs.build-kernel.result }}
         run: |
           mkdir -p out
           STAGING_DIR="out/companion_staging"
@@ -304,9 +300,16 @@ jobs:
             "$STAGING_DIR/META-INF/com/google/android/update-binary"
 
           if [ -f out/modules_dl/rmx3357-neocore-modules.tar.gz ]; then
+            (
+              cd out/modules_dl
+              grep '  rmx3357-neocore-modules.tar.gz$' SHA256SUMS.txt | sha256sum -c -
+            )
             mkdir -p "$STAGING_DIR/modules"
             tar -xzf out/modules_dl/rmx3357-neocore-modules.tar.gz -C "$STAGING_DIR/modules"
             echo "[+] Bundled kernel modules into companion zip."
+          elif [ "$KERNEL_BUILD_RESULT" = success ]; then
+            echo "::error::Modules tarball missing from the successful kernel build"
+            exit 1
           fi
 
           MOD_VERSION=$(sed -n 's/^version=//p' "$STAGING_DIR/module.prop")

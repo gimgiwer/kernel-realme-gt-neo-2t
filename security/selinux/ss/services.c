@@ -45,6 +45,7 @@
 #include <linux/spinlock.h>
 #include <linux/rcupdate.h>
 #include <linux/errno.h>
+#include <linux/export.h>
 #include <linux/in.h>
 #include <linux/sched.h>
 #include <linux/audit.h>
@@ -81,6 +82,12 @@ const char *selinux_policycap_names[__POLICYDB_CAPABILITY_MAX] = {
 };
 
 static struct selinux_ss selinux_ss;
+
+/* A policy clone must stay paired with the SID table it was built against. */
+DEFINE_MUTEX(selinux_policy_mutex);
+#if IS_MODULE(CONFIG_KSU)
+EXPORT_SYMBOL_GPL(selinux_policy_mutex);
+#endif
 
 void selinux_ss_init(struct selinux_ss **ss)
 {
@@ -2145,6 +2152,7 @@ int security_load_policy(struct selinux_state *state, void *data, size_t len)
 	int rc = 0;
 	struct policy_file file = { data, len }, *fp = &file;
 
+	mutex_lock(&selinux_policy_mutex);
 	oldpolicydb = kcalloc(2, sizeof(*oldpolicydb), GFP_KERNEL);
 	if (!oldpolicydb) {
 		rc = -ENOMEM;
@@ -2286,6 +2294,7 @@ err:
 
 out:
 	kfree(oldpolicydb);
+	mutex_unlock(&selinux_policy_mutex);
 	return rc;
 }
 
@@ -2908,6 +2917,7 @@ int security_set_bools(struct selinux_state *state, int len, int *values)
 	int lenp, seqno = 0;
 	struct cond_node *cur;
 
+	mutex_lock(&selinux_policy_mutex);
 	write_lock_irq(&state->ss->policy_rwlock);
 
 	policydb = &state->ss->policydb;
@@ -2950,6 +2960,7 @@ out:
 		selinux_status_update_policyload(state, seqno);
 		selinux_xfrm_notify_policyload();
 	}
+	mutex_unlock(&selinux_policy_mutex);
 	return rc;
 }
 

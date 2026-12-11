@@ -33,6 +33,8 @@ struct selinux_ss {
 	struct mutex status_lock;
 };
 
+extern struct mutex selinux_policy_mutex;
+
 void services_compute_xperms_drivers(struct extended_perms *xperms,
 				struct avtab_node *node);
 

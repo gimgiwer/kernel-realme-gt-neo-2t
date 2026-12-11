@@ -155,8 +155,6 @@ static inline rwlock_t *ksu_get_policy_rwlock(void) { extern rwlock_t policy_rwl
 static inline rwlock_t *ksu_get_policy_rwlock(void) { return NULL; }
 #endif
 
-static DEFINE_MUTEX(ksu_policydb_mutex);
-
 struct policydb_swap_args {
 	struct policydb *live_db;
 	struct policydb *new_db;
@@ -175,7 +173,7 @@ static int swap_policydb_fn(void *ptr)
 /*
  * Publish a mutated policydb clone under policy_rwlock (or stop_machine) so
  * GFP_KERNEL/cond_resched rule builders never execute in atomic context.
- * Caller must hold ksu_policydb_mutex; consumes new_db on success.
+ * Caller holds the policy writer mutex; consumes new_db on success.
  */
 static int ksu_publish_policydb(struct policydb *live_db, struct policydb *new_db,
 				const char *tag)
@@ -184,6 +182,7 @@ static int ksu_publish_policydb(struct policydb *live_db, struct policydb *new_d
 	rwlock_t *lock;
 	int ret = 0;
 
+	lockdep_assert_held(&selinux_policy_mutex);
 	swap_args = kzalloc(sizeof(*swap_args), GFP_KERNEL);
 	if (!swap_args)
 		return -ENOMEM;
@@ -331,6 +330,9 @@ void apply_kernelsu_rules()
 		pr_info("SELinux permissive or disabled, apply rules!\n");
 	}
 
+#ifndef SELINUX_POLICY_INSTEAD_SELINUX_SS
+	mutex_lock(&selinux_policy_mutex);
+#endif
 	ksu_save_backup_policydb();
 	ksu_selinux_hide_setup_default();
 
@@ -359,7 +361,6 @@ out_unlock:
 	struct policydb *new_db;
 	int ret;
 
-	mutex_lock(&ksu_policydb_mutex);
 	db = get_policydb();
 	if (!db) {
 		pr_err("apply_kernelsu_rules: policydb unavailable\n");
@@ -387,7 +388,7 @@ out_unlock:
 	}
 
 out_unlock:
-	mutex_unlock(&ksu_policydb_mutex);
+	mutex_unlock(&selinux_policy_mutex);
 #endif
 }
 
@@ -847,7 +848,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 		pr_info("SELinux permissive or disabled when handle policy!\n");
 	}
 
-	mutex_lock(&ksu_policydb_mutex);
+	mutex_lock(&selinux_policy_mutex);
 	live_db = get_policydb();
 	if (!live_db) {
 		ret = -ENODEV;
@@ -883,7 +884,7 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
 	ret = success_cmd_count;
 
 out_unlock:
-	mutex_unlock(&ksu_policydb_mutex);
+	mutex_unlock(&selinux_policy_mutex);
 out_free:
 	kvfree(payload);
 

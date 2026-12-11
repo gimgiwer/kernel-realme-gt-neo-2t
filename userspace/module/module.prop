@@ -1,7 +1,7 @@
 id=rmx3357_neocore_companion
 name=NeoCore Companion for Realme GT Neo 2T
 version=v2026.12.10
-versionCode=20261210
+versionCode=1796898117
 author=gimgiwer
 description=Maps ColorOS power modes to NeoCore scheduler profiles, kills MediaTek debug loggers, tunes UFS/TCP, and bundles loadable kernel modules via neocore-modprobe.
 updateJson=https://raw.githubusercontent.com/gimgiwer/kernel-realme-gt-neo-2t/main/userspace/module/update.json

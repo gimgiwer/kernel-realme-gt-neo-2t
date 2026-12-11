@@ -277,7 +277,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out/modules_dl
-          if ! gh release view --json assets --jq '.assets[].name' 2>/dev/null | grep -qx 'rmx3357-neocore-modules.tar.gz'; then
+          if ! gh release view --json assets --jq '.assets[].name' 2>/dev/null | grep -x 'rmx3357-neocore-modules.tar.gz' >/dev/null; then
             echo "[!] No published modules tarball available; packaging scripts-only companion zip."
             exit 0
           fi
@@ -291,11 +291,12 @@ jobs:
       - name: Package Companion Module
         env:
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           mkdir -p out
           STAGING_DIR="out/companion_staging"
           rm -rf "$STAGING_DIR"
-          cp -r userspace/module "$STAGING_DIR"
+          cp -R userspace/module "$STAGING_DIR"
           chmod 0755 \
             "$STAGING_DIR/service.sh" \
             "$STAGING_DIR/power_sync.sh" \
@@ -308,24 +309,18 @@ jobs:
             echo "[+] Bundled kernel modules into companion zip."
           fi
 
-          if [ -n "$REF_NAME" ] && [[ "$REF_NAME" =~ ^v([0-9]{4})\.([0-9]{2})\.([0-9]{2}) ]]; then
-            MOD_VERSION="$REF_NAME"
-            MOD_VERCODE="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
-          else
-            if [ -n "$REF_NAME" ] && [[ "$REF_NAME" == v* ]]; then
-              MOD_VERSION="$REF_NAME"
-            else
-              MOD_VERSION=$(git describe --tags --always 2>/dev/null || grep -m1 '^version=' userspace/module/module.prop | cut -d= -f2)
-            fi
-            MOD_VERCODE=$(git log -1 --format="%cd" --date=format:"%Y%m%d" 2>/dev/null || date -u +%Y%m%d)
+          MOD_VERSION=$(sed -n 's/^version=//p' "$STAGING_DIR/module.prop")
+          MOD_VERCODE=$(sed -n 's/^versionCode=//p' "$STAGING_DIR/module.prop")
+          if [[ ! "$MOD_VERCODE" =~ ^[0-9]+$ ]] ||
+             [ "$MOD_VERCODE" != "$(jq -r '.versionCode' "$STAGING_DIR/update.json")" ] ||
+             [ "$MOD_VERSION" != "$(jq -r '.version' "$STAGING_DIR/update.json")" ]; then
+            echo "::error::Companion version metadata disagrees between module.prop and update.json"
+            exit 1
           fi
-
-          echo "[+] Injecting dynamic module metadata:"
-          echo "    version: $MOD_VERSION"
-          echo "    versionCode: $MOD_VERCODE"
-
-          sed -i "s|^version=.*|version=${MOD_VERSION}|" "$STAGING_DIR/module.prop"
-          sed -i "s|^versionCode=.*|versionCode=${MOD_VERCODE}|" "$STAGING_DIR/module.prop"
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$MOD_VERSION" ]; then
+            echo "::error::Tag $REF_NAME does not match companion version $MOD_VERSION"
+            exit 1
+          fi
 
           (cd "$STAGING_DIR" && zip -r9 ../../out/rmx3357-neocore-companion.zip . -x "*.git*")
           rm -rf "$STAGING_DIR" out/modules_dl

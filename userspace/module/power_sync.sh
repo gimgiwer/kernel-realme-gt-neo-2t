@@ -7,7 +7,6 @@
 #   Normal daily state                                  -> 2 (Balanced)
 
 PROFILE_NODE="/proc/sys/kernel/sched_power_profile"
-PPM_CORE_NODE="/proc/ppm/policy/forcelimit_cpu_core"
 GED_HAL_MARGIN_NODE="/sys/kernel/ged/hal/dvfs_margin_value"
 GPU_MARGIN_NODE="/sys/module/ged/parameters/gx_fb_dvfs_margin"
 TARGET_DIR="/data/system/users/0"
@@ -17,9 +16,10 @@ DEFER_FLAG="/dev/.power_sync_deferred"
 
 save_state() {
     _tmp=$(mktemp "${STATE_FILE}.tmp.XXXXXX" 2>/dev/null) || _tmp="${STATE_FILE}.tmp.$$"
-    printf '%s %s\n' "$last_profile" "$_last_sync_ts" > "$_tmp" 2>/dev/null &&
-        mv -f "$_tmp" "$STATE_FILE" 2>/dev/null ||
+    if ! { printf '%s %s\n' "$last_profile" "$_last_sync_ts" > "$_tmp" 2>/dev/null &&
+           mv -f "$_tmp" "$STATE_FILE" 2>/dev/null; }; then
         rm -f "$_tmp" 2>/dev/null
+    fi
 }
 
 sync_profile() {
@@ -67,14 +67,9 @@ sync_profile() {
     fi
 
     if [ "$target_profile" -ne "$last_profile" ]; then
-        if [ "$target_profile" -eq 0 ]; then
-            if [ -w "$PPM_CORE_NODE" ]; then
-                printf "%s\n" "-1 -1 0 0 -1 -1" > "$PPM_CORE_NODE" 2>/dev/null
-            fi
-        else
-            if [ -w "$PPM_CORE_NODE" ]; then
-                printf "%s\n" "-1 -1 -1 -1 -1 -1" > "$PPM_CORE_NODE" 2>/dev/null
-            fi
+        if ! { printf '%s\n' "$target_profile" > "$PROFILE_NODE"; } 2>/dev/null; then
+            log -t power_sync "Could not apply profile $target_profile ($profile_name)"
+            return 1
         fi
 
         if [ "$target_profile" -eq 0 ] || [ "$target_profile" -eq 1 ]; then
@@ -85,7 +80,6 @@ sync_profile() {
             [ -w "$GPU_MARGIN_NODE" ] && echo "150" > "$GPU_MARGIN_NODE" 2>/dev/null
         fi
 
-        echo "$target_profile" > "$PROFILE_NODE" 2>/dev/null
         log -t power_sync "Switched to profile $target_profile ($profile_name: GT=$gt_val Super=$super_val Eco=$eco_val)"
         last_profile=$target_profile
         save_state

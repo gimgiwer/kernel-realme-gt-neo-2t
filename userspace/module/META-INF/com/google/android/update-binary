@@ -14,41 +14,59 @@ ui_print() {
 }
 
 MODID="rmx3357_neocore_companion"
-MODPATH="/data/adb/modules/$MODID"
-STAGE_DIR="/dev/tmp_${MODID}_$$"
+MODULES_DIR="/data/adb/modules"
+MODPATH="$MODULES_DIR/$MODID"
+mkdir -p "$MODULES_DIR"
+exec 9>"${MODULES_DIR%/*}/.${MODID}.lock"
+flock -x 9
+WORK_DIR="$MODULES_DIR/.${MODID}.install"
+STAGE_DIR="$WORK_DIR/new"
+BACKUP_DIR="$WORK_DIR/old"
+
+if [ -e "$BACKUP_DIR" ] && [ ! -e "$MODPATH" ]; then
+  mv "$BACKUP_DIR" "$MODPATH"
+fi
+rm -rf "$WORK_DIR"
 
 cleanup() {
-  rm -rf "$STAGE_DIR" 2>/dev/null || true
+  if [ -e "$BACKUP_DIR" ] && [ ! -e "$MODPATH" ]; then
+    if ! mv "$BACKUP_DIR" "$MODPATH"; then
+      ui_print "! Previous module kept at $BACKUP_DIR"
+      return
+    fi
+  fi
+  rm -rf "$WORK_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 ui_print "**********************************************"
 ui_print "* NeoCore Companion Module for Realme GT Neo 2T *"
 ui_print "**********************************************"
 
-# Extract to staging before touching $MODPATH so a corrupt zip preserves the existing install
-rm -rf "$STAGE_DIR"
-mkdir -p -m 0755 "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
 unzip -o "$ZIPFILE" -x "META-INF/*" -d "$STAGE_DIR" >&2
 
-if [ ! -f "$STAGE_DIR/module.prop" ]; then
-  ui_print "! Corrupt archive: module.prop missing"
-  exit 1
-fi
+for file in module.prop system.prop service.sh power_sync.sh system/bin/neocore-modprobe; do
+  if [ ! -f "$STAGE_DIR/$file" ] || [ ! -s "$STAGE_DIR/$file" ]; then
+    ui_print "! Incomplete archive: $file"
+    exit 1
+  fi
+done
 
-mkdir -p -m 0755 "$MODPATH"
-[ -n "$MODPATH" ] && rm -rf "${MODPATH:?}"/*
-cp -af "$STAGE_DIR"/. "$MODPATH"/
+chown -R 0:0 "$STAGE_DIR"
+find "$STAGE_DIR" -type d -exec chmod 0755 {} +
+find "$STAGE_DIR" -type f -exec chmod 0644 {} +
+find "$STAGE_DIR" -type f -name "*.sh" -exec chmod 0755 {} +
+chmod 0755 "$STAGE_DIR/system/bin/neocore-modprobe"
+
+# Keep the old tree until the staged tree is ready to rename.
+if [ -e "$MODPATH" ]; then
+  mv "$MODPATH" "$BACKUP_DIR"
+fi
+mv "$STAGE_DIR" "$MODPATH"
 
 rm -f /data/adb/service.d/00_system_service.sh /data/adb/service.d/99_power_profile_sync.sh 2>/dev/null || true
-
-chown -R 0:0 "$MODPATH"
-find "$MODPATH" -type d -exec chmod 0755 {} +
-find "$MODPATH" -type f -exec chmod 0644 {} +
-find "$MODPATH" -type f -name "*.sh" -exec chmod 0755 {} +
-if [ -d "$MODPATH/system/bin" ]; then
-  find "$MODPATH/system/bin" -type f -exec chmod 0755 {} +
-fi
 
 restorecon -R "$MODPATH" 2>/dev/null || true
 if [ -d "$MODPATH/system" ]; then
@@ -63,4 +81,6 @@ if [ -d "$MODPATH/modules/lib/modules" ]; then
 fi
 ui_print " "
 ui_print "- Installation complete! Reboot recommended."
+trap - EXIT
+cleanup
 exit 0

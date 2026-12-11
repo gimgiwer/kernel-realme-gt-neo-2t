@@ -1,6 +1,6 @@
 # Realme GT Neo 2T (RMX3357) companion module
 
-Userspace companion module (`rmx3357-neocore-companion.zip`) for KernelSU-Next and Magisk on `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Version: **v2026.12.10** (`versionCode=20261210`).
+Userspace companion module (`rmx3357-neocore-companion.zip`) for KernelSU-Next and Magisk on `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Version: **v2026.12.10**.
 
 [English](#english) | [Русский](#русский)
 
@@ -26,11 +26,11 @@ userspace/
     └── system/bin/neocore-modprobe   # modprobe wrapper for bundled .ko modules
 ```
 
-Release zips produced by CI also bundle stripped kernel modules (`=m`) and `depmod` metadata under `modules/lib/modules/<krel>/`.
+Release zips produced by CI also bundle stripped kernel modules (`=m`) and `depmod` metadata under `modules/lib/modules/<krel>/`. Use the same version and an increasing Unix timestamp as `versionCode` in `module.prop` and `update.json`.
 
 ### Installer (`update-binary`)
 
-`update-binary` extracts the zip into `/dev/tmp_rmx3357_neocore_companion_<pid>` and verifies `module.prop` before wiping `/data/adb/modules/rmx3357_neocore_companion`, so a broken archive leaves the previous install intact. It removes legacy `/data/adb/service.d/00_system_service.sh` and `/data/adb/service.d/99_power_profile_sync.sh`, sets `0:0` ownership (`0755` on directories, `*.sh`, and `system/bin/*`; `0644` on remaining files), runs `restorecon -R "$MODPATH"`, and labels `$MODPATH/system` with `u:object_r:system_file:s0`.
+`update-binary` checks the required files and sets permissions in a staging directory on the same filesystem as the installed module. It keeps a backup until the new module is in place, then relabels the module and removes the old service scripts.
 
 ### Pre-Zygote ART properties (`system.prop`)
 
@@ -59,7 +59,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 `power_sync.sh` watches `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) and `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) through Toybox `inotifyd` with `:cy` (`close_write` / `moved_to`) masks. Using `:cy` stops read-loop re-triggers when querying Android `settings`. If `inotifyd` is unavailable, the script performs a one-shot sync and exits; if watched directories are missing or `inotifyd` exits faster than 10 seconds, it backs off from 2 to 32 seconds (64 s cap) and stops on the 6th consecutive fast failure.
 
-Debounce timestamps and cached profile state live in `/dev/.power_sync_last` and `/dev/.power_sync_deferred` instead of `/dev/cpuset`, where cgroupfs forbids arbitrary regular files. Settings priority maps to `/proc/sys/kernel/sched_power_profile` as follows:
+Debounce timestamps and cached profile state live in `/dev/.power_sync_last` and `/dev/.power_sync_deferred` instead of `/dev/cpuset`, where cgroupfs forbids arbitrary regular files. The kernel applies the PPM limits when the profile changes.
 
 | ColorOS setting | Kernel profile | PPM core limit (`forcelimit_cpu_core`) | GED GPU margin (`hal` / `gx_fb`) |
 | :--- | :---: | :--- | :---: |
@@ -97,7 +97,7 @@ Flash `rmx3357-neocore-companion.zip` in KernelSU-Next Manager or Magisk and reb
 <a name="русский"></a>
 ## Русский
 
-Модуль-компаньон (`rmx3357-neocore-companion.zip`) для KernelSU-Next и Magisk на `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: **v2026.12.10** (`versionCode=20261210`).
+Модуль-компаньон (`rmx3357-neocore-companion.zip`) для KernelSU-Next и Magisk на `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: **v2026.12.10**.
 
 ### Состав каталога
 
@@ -120,7 +120,7 @@ userspace/
 
 ### Установщик (`update-binary`)
 
-`update-binary` распаковывает архив во временный каталог `/dev/tmp_rmx3357_neocore_companion_<pid>` и проверяет наличие `module.prop` до очистки `/data/adb/modules/rmx3357_neocore_companion`, поэтому повреждённый zip не затирает рабочую установку. Скрипт удаляет старые скрипты `/data/adb/service.d/00_system_service.sh` и `99_power_profile_sync.sh`, выставляет владельца `0:0`, права `0755` на каталоги, `*.sh` и `system/bin/*` (`0644` на остальные файлы), вызывает `restorecon -R "$MODPATH"` и назначает контекст `u:object_r:system_file:s0` на `$MODPATH/system`.
+See [Installer](#installer-update-binary).
 
 ### Параметры ART до старта Zygote (`system.prop`)
 

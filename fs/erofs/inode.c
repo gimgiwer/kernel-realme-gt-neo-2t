@@ -200,9 +200,10 @@ static int erofs_fill_symlink(struct inode *inode, void *data,
 	struct erofs_inode *vi = EROFS_I(inode);
 	char *lnk;
 
-	/* if it cannot be handled with fast symlink scheme */
+	/* Inode xattrs can push the link target onto the next metadata page. */
+	m_pofs += vi->xattr_isize;
 	if (vi->datalayout != EROFS_INODE_FLAT_INLINE ||
-	    inode->i_size >= PAGE_SIZE) {
+	    inode->i_size >= PAGE_SIZE || m_pofs + inode->i_size > PAGE_SIZE) {
 		inode->i_op = &erofs_symlink_iops;
 		return 0;
 	}
@@ -210,17 +211,6 @@ static int erofs_fill_symlink(struct inode *inode, void *data,
 	lnk = kmalloc(inode->i_size + 1, GFP_KERNEL);
 	if (!lnk)
 		return -ENOMEM;
-
-	m_pofs += vi->xattr_isize;
-	/* inline symlink data shouldn't cross page boundary as well */
-	if (m_pofs + inode->i_size > PAGE_SIZE) {
-		kfree(lnk);
-		erofs_err(inode->i_sb,
-			  "inline data cross block boundary @ nid %llu",
-			  vi->nid);
-		DBG_BUGON(1);
-		return -EFSCORRUPTED;
-	}
 
 	memcpy(lnk, data + m_pofs, inode->i_size);
 	lnk[inode->i_size] = '\0';

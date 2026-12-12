@@ -286,7 +286,12 @@ jobs:
     needs: [detect-changes, build-kernel]
     if: |
       !cancelled() &&
-      needs.build-kernel.result != 'failure' &&
+      needs.detect-changes.result == 'success' &&
+      (needs.build-kernel.result == 'success' ||
+       (needs.build-kernel.result == 'skipped' && github.ref_type == 'branch' &&
+        (github.event_name == 'push' || github.event_name == 'pull_request') &&
+        needs.detect-changes.outputs.kernel == 'false' &&
+        needs.detect-changes.outputs.companion == 'true')) &&
       (github.ref_type != 'tag' || (needs.build-kernel.result == 'success' &&
        needs.build-kernel.outputs.stock_commit == github.sha &&
        needs.build-kernel.outputs.stock_manifest != '')) &&

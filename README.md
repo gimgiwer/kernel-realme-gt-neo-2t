@@ -176,6 +176,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `detect-changes`, `build-kernel
 
 ### Sources
 
+Realme labels the public kernel base OS 13.0.0. NeoCore adapts that base to `RMX3357_13.1.0.500(CN01)` (F.28). The link below is not the matching source release for the factory F.28 kernel or its shipped `fpsgo.ko`. The F.28 binary declares `license=Proprietary`.
+
 - [Realme Open Source Kernel Base](https://github.com/realme-kernel-opensource/realme_X7max_GTneo_GTneo2T-AndroidT-kernel-source)
 - [Realme Open Source Vendor Base](https://github.com/realme-kernel-opensource/realme_X7max_GTneo_GTneo2T-AndroidT-vendor-source)
 - [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)
@@ -351,6 +353,8 @@ export CLANG_PATH=/path/to/clang-r416183b/bin
 Пайплайн GitHub Actions (`.github/workflows/ci.yml`) включает задания `detect-changes`, `build-kernel`, `build-companion` (проверка скриптов через `bash -n` и `shellcheck -s sh`, добавление `rmx3357-neocore-modules.tar.gz` в `rmx3357-neocore-companion.zip`) и `publish` при пуше тегов `v*`.
 
 ### Источники
+
+Realme пометила открытую базу ядра как OS 13.0.0. NeoCore адаптирует её для `RMX3357_13.1.0.500(CN01)` (F.28). По ссылке ниже нет подтверждённых исходников, соответствующих заводскому ядру F.28 и его модулю `fpsgo.ko`. У заводского модуля указано `license=Proprietary`.
 
 - [Realme Open Source Kernel Base](https://github.com/realme-kernel-opensource/realme_X7max_GTneo_GTneo2T-AndroidT-kernel-source)
 - [Realme Open Source Vendor Base](https://github.com/realme-kernel-opensource/realme_X7max_GTneo_GTneo2T-AndroidT-vendor-source)

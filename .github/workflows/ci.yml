@@ -27,6 +27,9 @@ concurrency:
 jobs:
   detect-changes:
     name: Detect Changes
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -78,12 +81,30 @@ jobs:
     if: needs.detect-changes.outputs.kernel == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      stock_manifest: ${{ steps.stock.outputs.manifest }}
+      stock_commit: ${{ steps.stock.outputs.commit }}
     steps:
       - name: Checkout Kernel Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
+
+      - name: Require explicit stock tag on current main
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]
+          [[ "$GITHUB_REPOSITORY" == gimgiwer/kernel-realme-gt-neo-2t ]]
+          main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          [[ "$GITHUB_SHA" == "$main" && "$(git rev-parse HEAD)" == "$main" ]] || {
+            echo "::error::Release tags must point at the current stock main commit"
+            exit 1
+          }
+
+      - name: Run stock gate regressions (synthetic only)
+        run: python3 -IB scripts/ci/rmx3357_stock/test_gate.py
 
       - name: Checkout Realme Vendor Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -215,10 +236,19 @@ jobs:
         run: |
           ccache -s
 
-      - name: Upload Kernel Release Package
+      - name: Verify packaged stock kernel and ten-module CRC contract
+        id: stock
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'manifest=%s\ncommit=%s\n' "$digest" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Kernel Candidate (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rmx3357-neocore
+          name: rmx3357-neocore-candidate
           path: |
             out/boot-rmx3357-neocore.img
             out/boot-rmx3357-neocore-permissive.img
@@ -231,10 +261,16 @@ jobs:
 
   build-companion:
     name: Package Companion Module
+    outputs:
+      stock_zip: ${{ steps.stock-zip.outputs.digest }}
+      stock_base: ${{ steps.package.outputs.live_tag }}
     needs: [detect-changes, build-kernel]
     if: |
       !cancelled() &&
       needs.build-kernel.result != 'failure' &&
+      (github.ref_type != 'tag' || (needs.build-kernel.result == 'success' &&
+       needs.build-kernel.outputs.stock_commit == github.sha &&
+       needs.build-kernel.outputs.stock_manifest != '')) &&
       (needs.detect-changes.outputs.companion == 'true' ||
        needs.detect-changes.outputs.kernel == 'true' ||
        startsWith(github.ref, 'refs/tags/v') ||
@@ -269,11 +305,11 @@ jobs:
         if: needs.build-kernel.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore
+          name: rmx3357-neocore-candidate
           path: out/modules_dl
 
       - name: Fetch Latest Release Modules Fallback
-        if: needs.build-kernel.result != 'success'
+        if: github.ref_type != 'tag' && needs.build-kernel.result != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -285,10 +321,12 @@ jobs:
           gh release download --pattern "rmx3357-neocore-modules.tar.gz" --pattern "SHA256SUMS.txt" --dir out/modules_dl
 
       - name: Package Companion Module
+        id: package
         env:
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           KERNEL_BUILD_RESULT: ${{ needs.build-kernel.result }}
+          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
         run: |
           mkdir -p out
           STAGING_DIR="out/companion_staging"
@@ -300,6 +338,10 @@ jobs:
             "$STAGING_DIR/system/bin/neocore-modprobe" \
             "$STAGING_DIR/META-INF/com/google/android/update-binary"
 
+          if [ "$REF_TYPE" = tag ]; then
+            [[ "$KERNEL_BUILD_RESULT" == success && "$STOCK_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  out/modules_dl/SHA256SUMS.txt\n' "$STOCK_MANIFEST" | sha256sum --strict -c -
+          fi
           if [ -f out/modules_dl/rmx3357-neocore-modules.tar.gz ]; then
             (
               cd out/modules_dl
@@ -349,9 +391,13 @@ jobs:
             echo "::error::Invalid or non-increasing companion version"
             exit 1
           fi
-          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$MOD_VERSION" ]; then
-            echo "::error::Tag $REF_NAME does not match companion version $MOD_VERSION"
-            exit 1
+          if [ "$REF_TYPE" = tag ]; then
+            if [[ "$REF_NAME" != "$MOD_VERSION" || "$MOD_VERSION" == "$LIVE_VERSION" ]] ||
+               (( MOD_VERCODE <= LIVE_CODE )); then
+              echo "::error::Release requires a new matching tag and a strictly newer version code"
+              exit 1
+            fi
+            printf 'live_tag=%s\n' "$LIVE_VERSION" >> "$GITHUB_OUTPUT"
           fi
           # Only rewrite the copy inside the candidate package.
           jq -n --arg version "$MOD_VERSION" --argjson code "$MOD_VERCODE" \
@@ -361,13 +407,24 @@ jobs:
           for file in module.prop update.json; do
             unzip -p "out/$ZIP" "$file" | cmp - "$STAGING_DIR/$file"
           done
-          rm -rf "$STAGING_DIR" out/modules_dl
+          rm -rf "$STAGING_DIR"
           sha256sum out/rmx3357-neocore-companion.zip
 
-      - name: Upload Companion Artifact
+      - name: Verify exact tag companion payload against this run
+        id: stock-zip
+        if: github.ref_type == 'tag'
+        env:
+          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
+        run: |
+          set -euo pipefail
+          digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out --companion-for "$STOCK_MANIFEST")
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Companion Candidate (not a release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rmx3357-neocore-companion
+          name: rmx3357-neocore-companion-candidate
           path: out/rmx3357-neocore-companion.zip
           retention-days: 14
           if-no-files-found: error
@@ -375,7 +432,13 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [build-kernel, build-companion]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: |
+      github.event_name == 'push' && github.event.deleted == false &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      github.repository == 'gimgiwer/kernel-realme-gt-neo-2t' &&
+      needs.build-kernel.outputs.stock_commit == github.sha &&
+      needs.build-kernel.outputs.stock_manifest != '' &&
+      needs.build-companion.outputs.stock_zip != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -384,14 +447,26 @@ jobs:
       - name: Download Kernel Artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore
+          name: rmx3357-neocore-candidate
           path: release_assets
 
       - name: Download Companion Artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: rmx3357-neocore-companion
+          name: rmx3357-neocore-companion-candidate
           path: release_assets
+
+      - name: Verify immutable candidate receipts before generating release checksums
+        env:
+          STOCK_MANIFEST: ${{ needs.build-kernel.outputs.stock_manifest }}
+          STOCK_ZIP: ${{ needs.build-companion.outputs.stock_zip }}
+        run: |
+          set -euo pipefail
+          cd release_assets
+          [[ "$STOCK_MANIFEST" =~ ^[0-9a-f]{64}$ && "$STOCK_ZIP" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n%s  rmx3357-neocore-companion.zip\n' \
+            "$STOCK_MANIFEST" "$STOCK_ZIP" | sha256sum --strict -c -
+          sha256sum --strict -c SHA256SUMS.txt
 
       - name: Generate Release Checksums
         run: |
@@ -405,11 +480,62 @@ jobs:
             Image.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Refuse existing releases and stale publication base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STOCK_BASE: ${{ needs.build-companion.outputs.stock_base }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9][0-9A-Za-z._-]*$ && -n "$STOCK_BASE" ]]
+          api=https://api.github.com/repos/gimgiwer/kernel-realme-gt-neo-2t/releases
+          auth=(-H "Authorization: Bearer $GH_TOKEN")
+          latest=$(curl -fsS --max-time 30 "${auth[@]}" "$api/latest" | jq -er '.tag_name | strings')
+          [[ "$latest" == "$STOCK_BASE" ]] || { echo "::error::Latest release changed"; exit 1; }
+          status=$(curl -sS --max-time 30 "${auth[@]}" -o /dev/null -w '%{http_code}' "$api/tags/$GITHUB_REF_NAME")
+          [[ "$status" == 404 ]] || { echo "::error::Release already exists or lookup failed ($status)"; exit 1; }
+          # The by-tag endpoint excludes drafts. The release action can adopt
+          # one, so list with this job's existing push permission before writing.
+          gh api --hostname github.com --paginate --slurp \
+            'repos/gimgiwer/kernel-realme-gt-neo-2t/releases?per_page=100' |
+            jq -es --arg tag "$GITHUB_REF_NAME" --arg base "$STOCK_BASE" '
+              length == 1 and (.[0] |
+                type == "array" and length > 0 and
+                all(.[]; type == "array" and length > 0 and length <= 100) and
+                all(.[:-1][]; length == 100) and
+                all(.[][]; (.tag_name | type == "string" and length > 0) and
+                           (.draft | type == "boolean") and .tag_name != $tag) and
+                any(.[][]; .tag_name == $base and .draft == false)
+              )' >/dev/null
+
+      - name: Recheck stock tip and tag immediately before publishing
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_REF" =~ ^refs/tags/v[0-9][0-9A-Za-z._-]*$ ]]
+          refs=$(GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code \
+            https://github.com/gimgiwer/kernel-realme-gt-neo-2t.git \
+            refs/heads/main "$GITHUB_REF" "$GITHUB_REF^{}")
+          main='' tag='' peeled=''
+          while IFS=$'\t' read -r oid ref; do
+            [[ "$oid" =~ ^[a-f0-9]{40}$ ]]
+            case "$ref" in
+              refs/heads/main) [[ -z "$main" ]]; main=$oid ;;
+              "$GITHUB_REF") [[ -z "$tag" ]]; tag=$oid ;;
+              "$GITHUB_REF^{}") [[ -z "$peeled" ]]; peeled=$oid ;;
+              *) exit 1 ;;
+            esac
+          done <<< "$refs"
+          [[ -n "$tag" && "$main" == "$GITHUB_SHA" && "${peeled:-$tag}" == "$GITHUB_SHA" ]] || {
+            echo "::error::Stock main or release tag is missing or moved"
+            exit 1
+          }
+
       - name: Create Unified GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
+          overwrite_files: false
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false
           generate_release_notes: false

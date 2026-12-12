@@ -17,6 +17,23 @@ esac
         [ -w "$1" ] && echo "$2" > "$1" 2>/dev/null
     }
 
+    # Seed the fallback before starting the profile owner, never after it.
+    (
+        # The worker inherits fd 0. No PID file; release on last close.
+        # Only fall back to pgrep where the Toybox flock applet is absent.
+        if [ -r "$MODDIR/power_sync.sh" ] && command -v flock >/dev/null 2>&1; then
+            exec < "$MODDIR/power_sync.sh"
+            flock -n 0 || exit 0
+        elif pgrep -f "$MODDIR/power_sync.sh" >/dev/null 2>&1; then
+            exit 0
+        fi
+        write_node /sys/kernel/ged/hal/dvfs_margin_value 15
+        write_node /sys/module/ged/parameters/gx_fb_dvfs_margin 150
+        if [ -f "$MODDIR/power_sync.sh" ]; then
+            nohup /system/bin/sh "$MODDIR/power_sync.sh" --boot-ready
+        fi
+    ) >/dev/null 2>&1 &
+
     # Telemetry and logging
     setprop persist.sys.hans.enable false
     setprop sys.hans.enable false
@@ -53,8 +70,6 @@ esac
     write_node /proc/sys/kernel/timer_migration 1
     write_node /sys/module/ged/parameters/gx_force_cpu_boost 0
     write_node /sys/module/ged/parameters/boost_amp 1
-    write_node /sys/kernel/ged/hal/dvfs_margin_value 15
-    write_node /sys/module/ged/parameters/gx_fb_dvfs_margin 150
 
     # Storage and VM
     for dev in /sys/block/sd*; do
@@ -88,8 +103,3 @@ esac
     stop aee_aedv 2>/dev/null || true
     stop aee_aedv64 2>/dev/null || true
 ) &
-
-# Launch power profile sync daemon
-if [ -f "$MODDIR/power_sync.sh" ] && ! pgrep -f "$MODDIR/power_sync.sh" >/dev/null 2>&1; then
-    nohup /system/bin/sh "$MODDIR/power_sync.sh" >/dev/null 2>&1 < /dev/null &
-fi

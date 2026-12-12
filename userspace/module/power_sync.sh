@@ -38,7 +38,13 @@ sync_profile() {
     if [ "$(( _ts - _last_sync_ts ))" -lt 3 ]; then
         if [ ! -f "$DEFER_FLAG" ]; then
             : > "$DEFER_FLAG" 2>/dev/null
-            ( sleep 1; rm -f "$DEFER_FLAG" 2>/dev/null; sync_profile ) >/dev/null 2>&1 &
+            (
+                sleep 1
+                # A replacement owner may already have scheduled its own sync.
+                kill -0 "$$" 2>/dev/null || exit 0
+                rm -f "$DEFER_FLAG" 2>/dev/null
+                sync_profile
+            ) </dev/null >/dev/null 2>&1 &
         fi
         return 0
     fi
@@ -170,16 +176,26 @@ if [ "${1:-}" = "--sync-bt" ]; then
     exit 0
 fi
 
+# Direct starts share the same lock as service.sh. A boot launch inherits it.
+if [ "${1:-}" != "--boot-ready" ] && command -v flock >/dev/null 2>&1; then
+    exec < "$0"
+    flock -n 0 || exit 0
+fi
+
 # Wait for Android framework to fully boot
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
     sleep 3
 done
-sleep 5
+# service.sh has already observed the post-boot delay.
+[ "${1:-}" = "--boot-ready" ] || sleep 5
 
 if [ ! -w "$PROFILE_NODE" ]; then
     log -t power_sync "Kernel does not expose $PROFILE_NODE, exiting"
     exit 0
 fi
+
+# A one-shot restart must not inherit a previously applied profile.
+rm -f "$STATE_FILE" "${STATE_FILE}".tmp* "$DEFER_FLAG" 2>/dev/null
 
 if ! command -v inotifyd >/dev/null 2>&1; then
     log -t power_sync "inotifyd binary missing, running one-shot sync only"
@@ -189,7 +205,6 @@ if ! command -v inotifyd >/dev/null 2>&1; then
 fi
 
 trap 'rm -f "${STATE_FILE}".tmp* 2>/dev/null' EXIT
-rm -f "$STATE_FILE" "${STATE_FILE}".tmp* "$DEFER_FLAG" 2>/dev/null
 
 # Initial synchronization on boot
 sync_profile
@@ -210,7 +225,11 @@ while true; do
     read -r start_s _ < /proc/uptime 2>/dev/null
     start_s="${start_s%%.*}"
 
-    inotifyd - "$@" 2>/dev/null | while read -r _event _dir file; do
+    # Do not let the watcher keep the lock after its owner exits.
+    owner_pid=$$
+    inotifyd - "$@" </dev/null 2>/dev/null | while read -r _event _dir file; do
+        # A reader left behind by a killed owner must not apply new events.
+        kill -0 "$owner_pid" 2>/dev/null || break
         case "$file" in
             settings_system.xml|settings_global.xml)
                 sync_profile
@@ -233,7 +252,7 @@ while true; do
             log -t power_sync "inotifyd exited $fast_fails times in <10s, stopping"
             exit 1
         fi
-        sleep "$backoff"
+        sleep "$backoff" <&-
         [ "$backoff" -lt 64 ] && backoff=$(( backoff * 2 ))
     fi
 done

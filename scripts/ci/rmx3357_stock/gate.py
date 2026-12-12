@@ -214,6 +214,35 @@ def kernels(out):
     return packed
 
 
+def check_uncompressed(files):
+    require(
+        not any(name.endswith((".ko.gz", ".ko.xz", ".ko.zst")) for name in files),
+        "unexpected compressed module in stock package",
+    )
+
+
+def check_module_order(out, prefix, actual):
+    """Match the staged inventory to Kbuild, not just another copy of the stage."""
+    check_uncompressed(actual)
+    order = regular(out / "modules.order").read_bytes()
+    base = "modules/" + prefix
+    require(
+        actual.get(base + "modules.order") == sha(order),
+        "staged modules.order differs from Kbuild",
+    )
+    paths = order[:-1].decode("ascii").split("\n")
+    require(
+        order.endswith(b"\n")
+        and len(paths) == len(set(paths))
+        and all(re.fullmatch(r"kernel/[A-Za-z0-9_./+-]+\.ko", p) for p in paths),
+        "invalid modules.order",
+    )
+    require(
+        {base + p for p in paths} == {p for p in actual if p.endswith(".ko")},
+        "staged module set differs from Kbuild",
+    )
+
+
 def kernel(out):
     receipt = manifest(out)
     image = image_bytes(kernels(out))
@@ -244,6 +273,7 @@ def kernel(out):
                 path.is_file() and name.startswith(prefix), "unexpected staged file"
             )
             actual["modules/" + name] = stream_hash(path.open("rb"))
+    check_module_order(out, prefix, actual)
     require(
         actual == bundle_files(out / ARCHIVE),
         "bundle differs from current module stage",
@@ -275,6 +305,7 @@ def bundle_files(bundle):
                 "invalid module bundle",
             )
             expected[name] = stream_hash(tar.extractfile(entry))
+    check_uncompressed(expected)
     require(any(n.endswith(".ko") for n in expected), "empty module bundle")
     return expected
 

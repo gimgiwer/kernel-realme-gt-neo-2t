@@ -20,6 +20,8 @@ g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 KO = "lib/modules/4.19.191+/kernel/test.ko"
 DEP = "lib/modules/4.19.191+/modules.dep"
+ORDER = "lib/modules/4.19.191+/modules.order"
+BUILT = b"kernel/test.ko\n"
 
 
 class Stock(unittest.TestCase):
@@ -32,9 +34,14 @@ class Stock(unittest.TestCase):
         (self.out / g.STOCK).write_bytes(b"fixture rollback")
         self.module_bundle()
 
-    def module_bundle(self, content=b"current", bundle=True):
-        entries = {KO: content, DEP: b"test.ko:"}
+    def module_bundle(
+        self, content=b"current", bundle=True, *, order=BUILT, extra=None
+    ):
+        entries = {KO: content, DEP: b"test.ko:", ORDER: order}
+        if extra:
+            entries[extra] = b"extra"
         if bundle:
+            (self.out / "modules.order").write_bytes(order)
             with tarfile.open(self.out / g.ARCHIVE, "w:gz") as tar:
                 for name, data in entries.items():
                     path = self.out / "modules_stage" / name
@@ -170,6 +177,78 @@ class Stock(unittest.TestCase):
         (self.out / "modules_stage" / KO).write_bytes(b"not archived")
         with self.assertRaisesRegex(ValueError, "current module stage"):
             g.kernel(self.out)
+
+    def test_missing_ordered_module_in_matching_bundle(self):
+        self.module_bundle(order=BUILT + b"kernel/second.ko\n")
+        self.stage()
+        with self.assertRaisesRegex(ValueError, "module set"):
+            g.kernel(self.out)
+
+    def test_unordered_extra_module_in_matching_bundle(self):
+        self.module_bundle(extra=KO.replace("test.ko", "extra.ko"))
+        self.stage()
+        with self.assertRaisesRegex(ValueError, "module set"):
+            g.kernel(self.out)
+
+    def test_same_count_different_module_in_matching_bundle(self):
+        self.module_bundle(order=b"kernel/renamed.ko\n")
+        self.stage()
+        with self.assertRaisesRegex(ValueError, "module set"):
+            g.kernel(self.out)
+
+    def test_staged_order_differs_from_kbuild(self):
+        self.stage()
+        (self.out / "modules.order").write_bytes(b"kernel/other.ko\n")
+        with self.assertRaisesRegex(ValueError, "staged modules.order"):
+            g.kernel(self.out)
+
+    def test_duplicate_order_entry(self):
+        self.module_bundle(order=BUILT * 2)
+        self.stage()
+        with self.assertRaisesRegex(ValueError, "invalid modules.order"):
+            g.kernel(self.out)
+
+    def test_compressed_modules_in_matching_archives(self):
+        for suffix in (
+            "kernel/extra.ko.gz",
+            "kernel/extra.ko.xz",
+            "kernel/extra.ko.zst",
+            "kernel/test.ko.gz",
+            "updates/extra.ko.xz",
+        ):
+            name = "lib/modules/4.19.191+/" + suffix
+            self.module_bundle(extra=name)
+            receipt = self.stage()
+            with (
+                self.subTest(suffix=suffix, check="kernel"),
+                self.assertRaisesRegex(ValueError, "compressed module"),
+            ):
+                g.kernel(self.out)
+            with (
+                self.subTest(suffix=suffix, check="companion"),
+                self.assertRaisesRegex(ValueError, "compressed module"),
+            ):
+                g.companion(self.root, receipt)
+            (self.out / "modules_stage" / name).unlink()
+
+    def test_same_basename_at_distinct_ordered_paths(self):
+        self.module_bundle(
+            order=BUILT + b"kernel/second/test.ko\n",
+            extra=KO.replace("test.ko", "second/test.ko"),
+        )
+        receipt = self.stage()
+        self.assertEqual(g.kernel(self.out), receipt)
+        self.assertEqual(
+            g.companion(self.root, receipt), g.sha((self.root / g.ZIP).read_bytes())
+        )
+
+    def test_non_module_metadata(self):
+        self.module_bundle(extra=DEP.replace("modules.dep", "modules.alias.bin"))
+        receipt = self.stage()
+        self.assertEqual(g.kernel(self.out), receipt)
+        self.assertEqual(
+            g.companion(self.root, receipt), g.sha((self.root / g.ZIP).read_bytes())
+        )
 
     def test_no_latest_fallback(self):
         receipt = self.stage()

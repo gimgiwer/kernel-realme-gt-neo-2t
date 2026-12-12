@@ -1254,6 +1254,64 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+static bool coloros17_bpf_compat __ro_after_init;
+
+static int __init coloros17_bpf_setup(char *value)
+{
+	return kstrtobool(value, &coloros17_bpf_compat);
+}
+early_param("neocore.coloros17_bpf", coloros17_bpf_setup);
+
+static bool coloros17_apex_binary(const char *path, const char *apex,
+				 const char *binary)
+{
+	size_t len = strlen(apex);
+
+	if (strncmp(path, apex, len))
+		return false;
+
+	path += len;
+	if (*path == '@') {
+		path++;
+		if (!isdigit(*path))
+			return false;
+		while (isdigit(*path))
+			path++;
+	}
+
+	return !strcmp(path, binary);
+}
+
+static bool coloros17_bpf_service(void)
+{
+	struct file *exe;
+	char buf[128];
+	char *path;
+	bool match = false;
+
+	if (!coloros17_bpf_compat || current_user_ns() != &init_user_ns ||
+	    !uid_eq(current_euid(), GLOBAL_ROOT_UID))
+		return false;
+
+	exe = get_task_exe_file(current);
+	if (!exe)
+		return false;
+
+	if (sb_rdonly(file_inode(exe)->i_sb)) {
+		path = d_path(&exe->f_path, buf, sizeof(buf));
+		if (!IS_ERR(path))
+			match = !strcmp(path, "/system/bin/bpfloader") ||
+				!strcmp(path, "/system/bin/netd") ||
+				coloros17_apex_binary(path,
+					"/apex/com.android.tethering", "/bin/netbpfload") ||
+				coloros17_apex_binary(path,
+					"/apex/com.android.uprobestats", "/bin/uprobestatsbpfload");
+	}
+
+	fput(exe);
+	return match;
+}
+
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 extern void susfs_spoof_uname(struct new_utsname* tmp);
 #endif
@@ -1267,6 +1325,9 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	susfs_spoof_uname(&tmp);
 #endif
 	up_read(&uts_sem);
+	/* These binaries select the backported BPF interfaces by release. */
+	if (coloros17_bpf_service())
+		strscpy(tmp.release, "5.10.246", sizeof(tmp.release));
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 

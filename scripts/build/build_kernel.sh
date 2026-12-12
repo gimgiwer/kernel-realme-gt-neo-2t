@@ -329,6 +329,11 @@ if [ -n "$KSU_FORCE_FEATURES" ]; then
     CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE kernelsu.force_feature=$KSU_FORCE_FEATURES"
 fi
 
+if [ "${NEOCORE_COLOROS17_BPF:-0}" = 1 ]; then
+    CMDLINE_ENFORCING="$CMDLINE_ENFORCING neocore.coloros17_bpf=1"
+    CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE neocore.coloros17_bpf=1"
+fi
+
 BOOT_IMAGES=(boot-rmx3357-neocore.img)
 repack_boot_image "$OUT_DIR/${BOOT_IMAGES[0]}" "$CMDLINE_ENFORCING"
 if [ "$NEOCORE_BUILD_PROFILE" = development ]; then

@@ -5546,7 +5546,7 @@ static bool bpf_skb_is_valid_access(int off, int size, enum bpf_access_type type
 {
 	const int size_default = sizeof(__u32);
 
-	if (off < 0 || off >= sizeof(struct __sk_buff))
+	if (off < 0 || off >= offsetofend(struct __sk_buff, gso_size))
 		return false;
 
 	/* The verifier guarantees that size > 0. */
@@ -5572,8 +5572,12 @@ static bool bpf_skb_is_valid_access(int off, int size, enum bpf_access_type type
 		if (size != sizeof(struct bpf_flow_keys *))
 			return false;
 		break;
-	case offsetof(struct __sk_buff, gso_segs):
-		return prog->type == BPF_PROG_TYPE_CGROUP_SKB &&
+	case bpf_ctx_range(struct __sk_buff, gso_size):
+		return prog->type == BPF_PROG_TYPE_SCHED_CLS &&
+		       type == BPF_READ && size == size_default;
+	case bpf_ctx_range(struct __sk_buff, gso_segs):
+		return (prog->type == BPF_PROG_TYPE_CGROUP_SKB ||
+			prog->type == BPF_PROG_TYPE_SCHED_CLS) &&
 		       type == BPF_READ && size == size_default;
 	case offsetof(struct __sk_buff, sk_legacy):
 	case offsetof(struct __sk_buff, sk):
@@ -6456,6 +6460,7 @@ static u32 bpf_convert_ctx_access(enum bpf_access_type type,
 		*insn++ = BPF_LDX_MEM(BPF_SIZEOF(void *), si->dst_reg,
 				      si->src_reg, off);
 		break;
+	case offsetof(struct __sk_buff, gso_size):
 	case offsetof(struct __sk_buff, gso_segs):
 #ifdef NET_SKBUFF_DATA_USES_OFFSET
 		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
@@ -6470,9 +6475,13 @@ static u32 bpf_convert_ctx_access(enum bpf_access_type type,
 				      si->dst_reg, si->src_reg,
 				      offsetof(struct sk_buff, end));
 #endif
-		*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->dst_reg,
-				      bpf_target_off(struct skb_shared_info,
-						     gso_segs, 2, target_size));
+		if (si->off == offsetof(struct __sk_buff, gso_size))
+			off = bpf_target_off(struct skb_shared_info, gso_size,
+					     2, target_size);
+		else
+			off = bpf_target_off(struct skb_shared_info, gso_segs,
+					     2, target_size);
+		*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->dst_reg, off);
 		break;
 	case offsetof(struct __sk_buff, sk_legacy):
 	case offsetof(struct __sk_buff, sk):

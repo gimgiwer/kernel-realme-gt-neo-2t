@@ -77,7 +77,7 @@ When invoked with `--sync-bt` or triggered by Bluetooth state updates, `power_sy
 
 ### Loadable module wrapper (`neocore-modprobe`)
 
-`neocore-modprobe` is installed to `/system/bin/neocore-modprobe`. It locates `modules.dep` under `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)` (falling back to the first directory under `lib/modules/` containing `modules.dep`) and forwards arguments to `/system/bin/modprobe -d <dir>` or busybox `modprobe -d <MOD_BASE>`.
+`/system/bin/neocore-modprobe` looks for a readable, nonempty `modules.dep` file only in `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)`. The release must match exactly, including any trailing `+`. The wrapper rejects symlinks for the release directory and the index. It passes the release directory to Toybox and the module tree root to BusyBox.
 
 ```bash
 su -c neocore-modprobe ath9k_htc
@@ -167,7 +167,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Загрузка модулей (`neocore-modprobe`)
 
-Утилита ставится в `/system/bin/neocore-modprobe`, находит `modules.dep` в `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)` (или первом каталоге с `modules.dep`) и передаёт аргументы в `/system/bin/modprobe -d <dir>` либо в busybox `modprobe -d <MOD_BASE>`.
+`/system/bin/neocore-modprobe` ищет доступный для чтения непустой файл `modules.dep` только в `/data/adb/modules/rmx3357_neocore_companion/modules/lib/modules/$(uname -r)`. Имя каталога должно точно совпадать с версией ядра, включая `+` на конце, если он есть. Каталог версии и сам индекс не могут быть символьными ссылками. Обёртка передаёт Toybox каталог версии, а BusyBox — корень дерева модулей.
 
 ```bash
 su -c neocore-modprobe ath9k_htc

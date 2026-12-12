@@ -744,6 +744,11 @@ static int do_jit(struct bpf_prog *bpf_prog, int *addrs, u8 *image,
 			else
 				EMIT2(0x66, 0xC7);
 			goto st;
+		case BPF_ST | BPF_NOSPEC:
+			if (boot_cpu_has(X86_FEATURE_XMM2))
+				EMIT3(0x0F, 0xAE, 0xE8);
+			break;
+
 		case BPF_ST | BPF_MEM | BPF_W:
 			if (is_ereg(dst_reg))
 				EMIT2(0x41, 0xC7);
@@ -1170,6 +1175,8 @@ out_image:
 	}
 
 	if (!image || !prog->is_func || extra_pass) {
+		if (image)
+			bpf_prog_fill_jited_linfo(prog, addrs);
 out_addrs:
 		kfree(addrs);
 		kfree(jit_data);

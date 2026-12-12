@@ -167,7 +167,7 @@ enum binder_stat_types {
 };
 
 struct binder_stats {
-	atomic_t br[_IOC_NR(BR_FAILED_REPLY) + 1];
+	atomic_t br[_IOC_NR(BR_FROZEN_REPLY) + 1];
 	atomic_t bc[_IOC_NR(BC_REPLY_SG) + 1];
 	atomic_t obj_created[BINDER_STAT_COUNT];
 	atomic_t obj_deleted[BINDER_STAT_COUNT];
@@ -416,9 +416,18 @@ struct binder_priority {
  *                        (protected by binder_deferred_lock)
  * @deferred_work:        bitmap of deferred work to perform
  *                        (protected by binder_deferred_lock)
+ * @outstanding_txns:     transactions still waiting for completion
+ *                        (protected by @inner_lock)
  * @is_dead:              process is dead and awaiting free
  *                        when outstanding transactions are cleaned up
  *                        (protected by @inner_lock)
+ * @is_frozen:            process cannot receive synchronous transactions
+ *                        (protected by @inner_lock)
+ * @sync_recv:            received a synchronous transaction while frozen
+ *                        (protected by @inner_lock)
+ * @async_recv:           received an asynchronous transaction while frozen
+ *                        (protected by @inner_lock)
+ * @freeze_wait:          waitqueue for outstanding transactions to complete
  * @todo:                 list of work for this process
  *                        (protected by @inner_lock)
  * @stats:                per-process binder statistics
@@ -462,7 +471,12 @@ struct binder_proc {
 	const struct cred *cred;
 	struct hlist_node deferred_work_node;
 	int deferred_work;
+	int outstanding_txns;
 	bool is_dead;
+	bool is_frozen;
+	bool sync_recv;
+	bool async_recv;
+	wait_queue_head_t freeze_wait;
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
 	int proc_type;
 #endif /* OPLUS_FEATURE_SCHED_ASSIST */

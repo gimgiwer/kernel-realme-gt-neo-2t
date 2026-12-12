@@ -3,6 +3,7 @@
 
 import fcntl
 import itertools
+import os
 import re
 import subprocess
 import tempfile
@@ -29,6 +30,7 @@ command() {
     esac
 }
 settings() {
+    if [ "$3" = "$FAIL" ]; then echo 0; return 1; fi
     case "$3" in
         gt_mode_state_setting) echo "$GT" ;;
         super_powersave_mode_state) echo "$SUPER" ;;
@@ -62,6 +64,141 @@ def fixture():
     once = sync[sync.index(wait) : sync.index("# Watch system settings")]
     result = MOCK + functions + "\nworker() (\n" + once + "\n)\n" + boot
     return result.replace("/proc/uptime", "uptime")
+
+
+class ProfileEvents(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.nodes = [self.root / name for name in ("profile", "hal", "gpu")]
+        self.set_nodes(2, 15, 150)
+        self.time = 10
+
+    def set_nodes(self, *values):
+        for node, value in zip(self.nodes, values):
+            node.write_text(f"{value}\n")
+
+    def event(self, gt="0", super_save="0", eco="1", fail="", drop=""):
+        script = fixture().split("\nworker() (", 1)[0]
+        if drop:
+            # Simulate failed stores and an overlapping HAL write.
+            script += """
+unset -f command
+echo() {
+    case "$DROP:$1" in
+        hal:10) command echo attempt >> stores; command echo 15 ;;
+        peer:100) command echo 15 > hal; command echo "$@" ;;
+        owner:10) command echo "$@"; command echo 3 > profile ;;
+        *) command echo "$@" ;;
+    esac
+}
+printf() {
+    case "$DROP:$2" in
+        hal:10) echo attempt >> stores; echo 15 ;;
+        profile:1) echo attempt >> stores; echo 2; return 1 ;;
+        peer:100) echo 15 > hal; command printf "$@" ;;
+        owner:10) command printf "$@"; echo 3 > profile ;;
+        *) command printf "$@" ;;
+    esac
+}
+"""
+        script += "\nsync_profile\n"
+        self.assertNotRegex(
+            script.replace("/dev/null", ""), r"/(sys|proc|dev|data|system)/"
+        )
+        self.time += 1
+        (self.root / "uptime").write_text(f"{self.time}.00 0.00\n")
+        result = subprocess.run(
+            ["/bin/sh", "-c", script],
+            env={
+                "PATH": "/usr/bin:/bin",
+                "GT": gt,
+                "SUPER": super_save,
+                "ECO": eco,
+                "FAIL": fail,
+                "DROP": drop,
+            },
+            cwd=self.root,
+            timeout=3,
+            check=False,
+        )
+        self.assertIn(result.returncode, (0, 1))
+        status, timestamp = (self.root / "state").read_text().split()
+        self.assertEqual(int(timestamp), self.time * 10)
+        return status
+
+    def values(self):
+        return tuple(int(node.read_text()) for node in self.nodes)
+
+    def test_partial_ged_write_recovers_on_next_event(self):
+        for node in self.nodes[1:]:
+            with self.subTest(node=node.name):
+                self.event(eco="0")
+                saved = node.rename(self.root / "offline")
+                try:
+                    self.assertNotEqual(self.event(), "1")
+                    self.assertEqual(self.nodes[0].read_text(), "1\n")
+                finally:
+                    saved.rename(node)
+                self.assertEqual(self.event(), "1")
+                self.assertEqual(self.values(), (1, 10, 100))
+
+    def test_silent_store_failure_does_not_repeat(self):
+        for _ in range(3):
+            self.assertNotEqual(self.event(drop="hal"), "1")
+            self.assertEqual(self.nodes[1].read_text(), "15\n")
+        self.assertEqual((self.root / "stores").read_text(), "attempt\n")
+
+    def test_peer_changed_during_second_write(self):
+        self.assertNotEqual(self.event(drop="peer"), "1")
+        self.assertEqual(self.values(), (1, 15, 100))
+        self.assertNotEqual(self.event(), "1")
+        self.assertEqual(self.values(), (1, 15, 100))
+
+    def test_new_owner_between_margin_writes(self):
+        self.assertNotEqual(self.event(drop="owner"), "1")
+        self.assertEqual(self.values(), (3, 10, 150))
+        self.assertNotEqual(self.event(), "1")
+        self.assertEqual(self.values(), (3, 10, 150))
+
+    def test_rejected_profile_does_not_repeat(self):
+        for _ in range(3):
+            self.assertNotEqual(self.event(drop="profile"), "1")
+            self.assertEqual(self.values(), (2, 15, 150))
+        self.assertEqual((self.root / "stores").read_text(), "attempt\n")
+
+    def test_pending_retry_leaves_changed_peer_alone(self):
+        saved = self.nodes[2].rename(self.root / "offline")
+        self.assertNotEqual(self.event(), "1")
+        saved.rename(self.nodes[2])
+        self.nodes[1].write_text("15\n")
+        for _ in range(2):
+            self.assertNotEqual(self.event(), "1")
+            self.assertEqual(self.values(), (1, 15, 150))
+
+    def test_settings_failure_keeps_previous_profile(self):
+        self.assertEqual(self.event(), "1")
+        for key in ("gt_mode_state_setting", "super_powersave_mode_state", "low_power"):
+            with self.subTest(key=key):
+                self.assertEqual(self.event(eco="0", fail=key), "1")
+                self.assertEqual(self.values(), (1, 10, 100))
+
+    def test_missing_optional_setting_is_not_an_error(self):
+        self.assertEqual(self.event(gt="null", super_save="null"), "1")
+        self.assertEqual(self.values(), (1, 10, 100))
+
+    def test_other_writer_gets_no_repeated_writeback(self):
+        self.assertEqual(self.event(), "1")
+        self.set_nodes(2, 15, 150)
+        for node in self.nodes:
+            os.utime(node, (1, 1))
+        for _ in range(3):
+            self.assertNotEqual(self.event(), "1")
+            self.assertEqual(self.values(), (2, 15, 150))
+            self.assertEqual([node.stat().st_mtime for node in self.nodes], [1, 1, 1])
+        self.assertEqual(self.event(gt="1"), "3")
+        self.assertEqual(self.values(), (3, 15, 150))
 
 
 class PowerSync(unittest.TestCase):

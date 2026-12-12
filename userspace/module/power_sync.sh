@@ -22,6 +22,43 @@ save_state() {
     fi
 }
 
+read_flag() {
+    _flag=$(settings get "$1" "$2" 2>/dev/null) || return 1
+    case "$_flag" in
+        0|1) ;;
+        null) _flag=0 ;;
+        *) return 1 ;;
+    esac
+}
+
+node_is() {
+    [ -r "$1" ] && { IFS= read -r _value < "$1"; } 2>/dev/null && [ "$_value" = "$2" ]
+}
+
+set_margin() {
+    node_is "$1" "$2" && return 0
+    if [ ! -e "$1" ]; then
+        _missing="$_missing$3"
+        return 0
+    fi
+    # init can change the profile between the two independent stores.
+    [ -w "$1" ] && node_is "$PROFILE_NODE" "$target_profile" || return 1
+    # A GED store can return success without changing the value.
+    { printf '%s\n' "$2" > "$1"; } 2>/dev/null && node_is "$1" "$2"
+}
+
+sync_margins() {
+    # Check the other node before retrying a partial update.
+    case "$_nodes" in
+        hal) node_is "$GPU_MARGIN_NODE" "$fb_margin" &&
+             set_margin "$GED_HAL_MARGIN_NODE" "$margin" hal ;;
+        gpu) node_is "$GED_HAL_MARGIN_NODE" "$margin" &&
+             set_margin "$GPU_MARGIN_NODE" "$fb_margin" gpu ;;
+        halgpu) set_margin "$GED_HAL_MARGIN_NODE" "$margin" hal &&
+                set_margin "$GPU_MARGIN_NODE" "$fb_margin" gpu ;;
+    esac
+}
+
 sync_profile() {
     if [ -r "$STATE_FILE" ]; then
         read -r last_profile _last_sync_ts < "$STATE_FILE" 2>/dev/null
@@ -51,18 +88,18 @@ sync_profile() {
     _last_sync_ts=$_ts
     save_state
 
-    gt_val=$(settings get system gt_mode_state_setting 2>/dev/null)
-    if [ "$gt_val" = "1" ]; then
+    read_flag system gt_mode_state_setting || return 1
+    if [ "$_flag" = "1" ]; then
         target_profile=3
         profile_name="GT Mode"
     else
-        super_val=$(settings get system super_powersave_mode_state 2>/dev/null)
-        if [ "$super_val" = "1" ]; then
+        read_flag system super_powersave_mode_state || return 1
+        if [ "$_flag" = "1" ]; then
             target_profile=0
             profile_name="Super Power Saving"
         else
-            eco_val=$(settings get global low_power 2>/dev/null)
-            if [ "$eco_val" = "1" ]; then
+            read_flag global low_power || return 1
+            if [ "$_flag" = "1" ]; then
                 target_profile=1
                 profile_name="Power Saving"
             else
@@ -72,23 +109,43 @@ sync_profile() {
         fi
     fi
 
-    if [ "$target_profile" -ne "$last_profile" ]; then
-        if ! { printf '%s\n' "$target_profile" > "$PROFILE_NODE"; } 2>/dev/null; then
-            log -t power_sync "Could not apply profile $target_profile ($profile_name)"
-            return 1
-        fi
+    case "$target_profile" in
+        0|1) margin=10 ;;
+        *) margin=15 ;;
+    esac
+    fb_margin=$((margin * 10))
 
-        if [ "$target_profile" -eq 0 ] || [ "$target_profile" -eq 1 ]; then
-            [ -w "$GED_HAL_MARGIN_NODE" ] && echo "10" > "$GED_HAL_MARGIN_NODE" 2>/dev/null
-            [ -w "$GPU_MARGIN_NODE" ] && echo "100" > "$GPU_MARGIN_NODE" 2>/dev/null
-        else
-            [ -w "$GED_HAL_MARGIN_NODE" ] && echo "15" > "$GED_HAL_MARGIN_NODE" 2>/dev/null
-            [ -w "$GPU_MARGIN_NODE" ] && echo "150" > "$GPU_MARGIN_NODE" 2>/dev/null
-        fi
+    # Retry only nodes that were missing, and only on a new settings event.
+    # A rejected write or a later change by another owner waits for a new profile.
+    case "$last_profile" in
+        "$target_profile"|held:"$target_profile") _nodes= ;;
+        pending:"$target_profile":*) _nodes=${last_profile##*:} ;;
+        *)
+            if ! { printf '%s\n' "$target_profile" > "$PROFILE_NODE"; } 2>/dev/null; then
+                last_profile="held:$target_profile"
+                save_state
+                log -t power_sync "Could not apply profile $target_profile ($profile_name)"
+                return 1
+            fi
+            _nodes=halgpu
+            ;;
+    esac
 
-        log -t power_sync "Switched to profile $target_profile ($profile_name: GT=$gt_val Super=$super_val Eco=$eco_val)"
-        last_profile=$target_profile
+    _missing=
+    _next="held:$target_profile"
+    if node_is "$PROFILE_NODE" "$target_profile" && sync_margins &&
+       node_is "$PROFILE_NODE" "$target_profile"; then
+        if [ -n "$_missing" ]; then
+            _next="pending:$target_profile:$_missing"
+        elif node_is "$GED_HAL_MARGIN_NODE" "$margin" &&
+             node_is "$GPU_MARGIN_NODE" "$fb_margin"; then
+            _next=$target_profile
+        fi
+    fi
+    if [ "$last_profile" != "$_next" ]; then
+        last_profile=$_next
         save_state
+        log -t power_sync "Profile $profile_name: $last_profile"
     fi
 }
 

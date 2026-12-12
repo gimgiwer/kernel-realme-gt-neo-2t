@@ -27,8 +27,20 @@ esac
         elif pgrep -f "$MODDIR/power_sync.sh" >/dev/null 2>&1; then
             exit 0
         fi
-        write_node /sys/kernel/ged/hal/dvfs_margin_value 15
-        write_node /sys/module/ged/parameters/gx_fb_dvfs_margin 150
+        # Android init can switch profiles without taking the companion lock.
+        seed_ged_margin() {
+            profile_node=/proc/sys/kernel/sched_power_profile
+            if [ -e "$profile_node" ]; then
+                IFS= read -r active_profile < "$profile_node" || return 1
+                case "$active_profile" in
+                    2 | 3) ;;
+                    *) return 0 ;;
+                esac
+            fi
+            write_node "$1" "$2"
+        }
+        seed_ged_margin /sys/kernel/ged/hal/dvfs_margin_value 15
+        seed_ged_margin /sys/module/ged/parameters/gx_fb_dvfs_margin 150
         if [ -f "$MODDIR/power_sync.sh" ]; then
             nohup /system/bin/sh "$MODDIR/power_sync.sh" --boot-ready
         fi

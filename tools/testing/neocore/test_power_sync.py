@@ -56,6 +56,7 @@ def fixture():
     launch = service.split("\n) &\n")[1]
     boot = launch + "\n" + early + "\n" + later.split("# Storage and VM")[0]
     boot = boot.replace(HAL, "hal").replace(GPU, "gpu")
+    boot = boot.replace("/proc/sys/kernel/sched_power_profile", "profile")
     boot = boot.replace('nohup /system/bin/sh "$MODDIR/power_sync.sh"', "launch")
     # Select the ordering without scheduling a real background service.
     boot = re.sub(r" < /dev/null &\s*$", "", boot, flags=re.MULTILINE)
@@ -202,14 +203,14 @@ printf() {
 
 
 class PowerSync(unittest.TestCase):
-    def simulate(self, flags=(0, 0, 1), when="now", mode="normal"):
+    def simulate(self, flags=(0, 0, 1), when="now", mode="normal", boot_profile=2):
         script = fixture()
         self.assertNotRegex(
             script.replace("/dev/null", ""), r"/(sys|proc|dev|data|system)/"
         )
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
-            for name, val in zip(("profile", "hal", "gpu"), (2, 10, 100)):
+            for name, val in zip(("profile", "hal", "gpu"), (boot_profile, 10, 100)):
                 (root / name).write_text(f"{val}\n")
             (root / "uptime").write_text("10.00 0.00\n")
             if mode != "missing":
@@ -222,6 +223,17 @@ class PowerSync(unittest.TestCase):
                 (root / "state").write_text("1 90\n")
             if mode in ("running", "restart", "contended"):
                 (root / "profile").write_text("1\n")
+            if mode == "handover":
+                # A separate owner selects Eco after the first default store.
+                script = """
+echo() {
+    printf '%s\\n' "$*"
+    if [ "$1" = 15 ]; then
+        printf '1\\n' > profile
+        printf '10\\n' > hal
+    fi
+}
+""" + script
             script += """
 if [ "$WHEN" = later ] && [ -f launches ]; then worker "$(cat launches)"; fi
 if [ "$MODE" = normal ] || [ "$MODE" = listener ]; then
@@ -242,6 +254,8 @@ fi
 """
             env = dict(zip(("GT", "SUPER", "ECO"), map(str, flags)))
             env.update(PATH="/usr/bin:/bin", MODE=mode, WHEN=when)
+            if mode in ("settings-error", "handover"):
+                env["FAIL"] = "gt_mode_state_setting"
             if mode == "contended":
                 owner = stack.enter_context((root / "power_sync.sh").open())
                 fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -283,6 +297,47 @@ fi
         for mode in ("missing", "no-profile", "failed"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.simulate(mode=mode)[0], (2, 15, 150))
+
+    def test_fallback_keeps_existing_power_saver(self):
+        for profile in (0, 1):
+            for mode in ("missing", "failed", "settings-error"):
+                with self.subTest(profile=profile, mode=mode):
+                    state, _ = self.simulate(mode=mode, boot_profile=profile)
+                    self.assertEqual(state, (profile, 10, 100))
+
+    def test_boot_fallback_reads_the_real_profile_path_in_the_fixture(self):
+        script = fixture()
+        self.assertNotRegex(
+            script.replace("/dev/null", ""), r"/(sys|proc|dev|data|system)/"
+        )
+        for raw in (None, b"0\n", b"1\n", b"2\n", b"3\n", b"4\n", b"", b"bad\n"):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                profile = root / "profile"
+                if raw is not None:
+                    profile.write_bytes(raw)
+                (root / "hal").write_text("11\n")
+                (root / "gpu").write_text("110\n")
+                subprocess.run(
+                    ["/bin/sh", "-c", script],
+                    cwd=tmp,
+                    env={"PATH": "/usr/bin:/bin", "MODE": "missing"},
+                    check=True,
+                    timeout=3,
+                )
+                self.assertEqual(profile.read_bytes() if profile.exists() else None, raw)
+                expected = (15, 150) if raw in (None, b"2\n", b"3\n") else (11, 110)
+                self.assertEqual(
+                    tuple(int((root / n).read_text()) for n in ("hal", "gpu")), expected
+                )
+
+    def test_fallback_rechecks_owner_before_second_default(self):
+        state, _ = self.simulate(mode="handover")
+        self.assertEqual(state, (1, 10, 100))
+
+    def test_boot_saver_does_not_block_a_real_gt_request(self):
+        state, _ = self.simulate(flags=(1, 0, 0), boot_profile=1)
+        self.assertEqual(state, (3, 15, 150))
 
     def test_busy_lock_even_if_pgrep_missed(self):
         self.assertEqual(self.simulate(mode="contended")[0], (1, 10, 100))

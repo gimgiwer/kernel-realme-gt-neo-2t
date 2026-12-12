@@ -1,0 +1,10 @@
+[
+ ["connfem","connectivity/connfem",[],[]],
+ ["conninfra","connectivity/conninfra",[],[]],
+ ["bt_drv_6893","connectivity/bt/mt66xx/btif",["conninfra","connfem"],["BT_PLATFORM=6893"]],
+ ["fmradio_drv_connac2x","connectivity/fmradio/Build/connac2x",["conninfra"],["MODULE_NAME=fmradio_drv_connac2x","CFG_FM_PLAT=connac2x","CFG_FM_CHIP=mt6635","CFG_FM_CHIP_ID=","CFG_BUILD_CONNAC2=true","CONFIG_FM_USER_LOAD=1"]],
+ ["gps_drv","connectivity/gps",["conninfra"],[]],
+ ["wmt_chrdev_wifi","connectivity/wlan/adaptor",["conninfra"],["MODULE_NAME=wmt_chrdev_wifi","CONNAC_VER=2_0"]],
+ ["wlan_drv_gen4m","connectivity/wlan/core/gen4m",["conninfra","connfem","wmt_chrdev_wifi"],["MODULE_NAME=wlan_drv_gen4m","CONFIG_MTK_COMBO_WIFI_HIF=axi","MTK_COMBO_CHIP=CONNAC2X2_SOC3_0","WLAN_CHIP_ID=6893","MTK_ANDROID_WMT=y","WIFI_IP_SET=1","MTK_ANDROID_EMI=y","MTK_WLAN_SERVICE=yes"]],
+ ["met","met_drv_v2",[],[]]
+]

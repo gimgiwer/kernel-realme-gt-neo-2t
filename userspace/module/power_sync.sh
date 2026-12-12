@@ -109,6 +109,9 @@ sync_profile() {
         fi
     fi
 
+    # A settings read can outlive the watcher owner and its lock.
+    kill -0 "$$" 2>/dev/null || return 1
+
     case "$target_profile" in
         0|1) margin=10 ;;
         *) margin=15 ;;

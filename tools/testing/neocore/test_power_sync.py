@@ -82,7 +82,24 @@ class ProfileEvents(unittest.TestCase):
 
     def event(self, gt="0", super_save="0", eco="1", fail="", drop=""):
         script = fixture().split("\nworker() (", 1)[0]
-        if drop:
+        if drop == "restart":
+            # The blocked reader outlives its owner. A new worker has selected GT.
+            script += r"""
+kill() { [ ! -f restarted ]; }
+settings() {
+    case "$3" in
+        low_power)
+            echo 3 > profile
+            echo 15 > hal
+            echo 150 > gpu
+            echo "3 $_last_sync_ts" > state
+            : > restarted
+            echo 1 ;;
+        *) echo 0 ;;
+    esac
+}
+"""
+        elif drop:
             # Simulate failed stores and an overlapping HAL write.
             script += """
 unset -f command
@@ -131,6 +148,10 @@ printf() {
 
     def values(self):
         return tuple(int(node.read_text()) for node in self.nodes)
+
+    def test_owner_exits_during_settings_read(self):
+        self.assertEqual(self.event(drop="restart"), "3")
+        self.assertEqual(self.values(), (3, 15, 150))
 
     def test_partial_ged_write_recovers_on_next_event(self):
         for node in self.nodes[1:]:

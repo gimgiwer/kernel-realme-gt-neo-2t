@@ -106,6 +106,25 @@ jobs:
       - name: Run stock gate regressions (synthetic only)
         run: python3 -IB scripts/ci/rmx3357_stock/test_gate.py
 
+      - name: Run stock companion regressions (host fixtures only)
+        run: |
+          set -euo pipefail
+          for tool in /bin/sh /usr/bin/{cat,flock,grep,mv,rm,xargs}; do
+            [[ -x "$tool" ]] || { echo "::error::Missing $tool"; exit 1; }
+          done
+          for suite in test_power_sync.py test_neocore_modprobe.py; do
+            python3 -IB - "$suite" <<'PY'
+          import sys
+          import unittest
+
+          name = sys.argv[1]
+          suite = unittest.TestLoader().discover("tools/testing/neocore", pattern=name)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or not result.testsRun or result.skipped:
+              raise SystemExit(f"{name}: failed, skipped or no tests")
+          PY
+          done
+
       - name: Checkout Realme Vendor Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -283,6 +283,7 @@ jobs:
     outputs:
       stock_zip: ${{ steps.stock-zip.outputs.digest }}
       stock_base: ${{ steps.package.outputs.live_tag }}
+      stock_base_digest: ${{ steps.package.outputs.live_digest }}
     needs: [detect-changes, build-kernel]
     if: |
       !cancelled() &&
@@ -421,7 +422,8 @@ jobs:
               echo "::error::Release requires a new matching tag and a strictly newer version code"
               exit 1
             fi
-            printf 'live_tag=%s\n' "$LIVE_VERSION" >> "$GITHUB_OUTPUT"
+            [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+            printf 'live_tag=%s\nlive_digest=%s\n' "$LIVE_VERSION" "$DIGEST" >> "$GITHUB_OUTPUT"
           fi
           # Only rewrite the copy inside the candidate package.
           jq -n --arg version "$MOD_VERSION" --argjson code "$MOD_VERCODE" \
@@ -508,13 +510,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           STOCK_BASE: ${{ needs.build-companion.outputs.stock_base }}
+          STOCK_BASE_DIGEST: ${{ needs.build-companion.outputs.stock_base_digest }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9][0-9A-Za-z._-]*$ && -n "$STOCK_BASE" ]]
           api=https://api.github.com/repos/gimgiwer/kernel-realme-gt-neo-2t/releases
           auth=(-H "Authorization: Bearer $GH_TOKEN")
-          latest=$(curl -fsS --max-time 30 "${auth[@]}" "$api/latest" | jq -er '.tag_name | strings')
-          [[ "$latest" == "$STOCK_BASE" ]] || { echo "::error::Latest release changed"; exit 1; }
+          [[ "$STOCK_BASE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          url="https://github.com/gimgiwer/kernel-realme-gt-neo-2t/releases/download/$STOCK_BASE/rmx3357-neocore-companion.zip"
+          curl -fsS --max-time 30 "${auth[@]}" "$api/latest" |
+            jq -es --arg tag "$STOCK_BASE" --arg url "$url" --arg digest "$STOCK_BASE_DIGEST" '
+              length == 1 and (.[0] | .tag_name == $tag and
+                ([.assets[] | select(.browser_download_url == $url)] |
+                 length == 1 and .[0].digest == $digest))
+            ' >/dev/null || { echo "::error::Latest release or companion changed"; exit 1; }
           status=$(curl -sS --max-time 30 "${auth[@]}" -o /dev/null -w '%{http_code}' "$api/tags/$GITHUB_REF_NAME")
           [[ "$status" == 404 ]] || { echo "::error::Release already exists or lookup failed ($status)"; exit 1; }
           # The by-tag endpoint excludes drafts. The release action can adopt

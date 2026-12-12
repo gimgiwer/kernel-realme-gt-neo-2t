@@ -25,6 +25,11 @@ EXPECTED_BOOT_SHA256="07812d9d9498bc076562f864595dc4b6e3f5a2561aece1c97c951bce3b
 EXPECTED_MAGISKBOOT_SHA256="1ef29846a363db25d3f277de5619e01878241ff3d9bf760bddda994419198dcc"
 
 OUT_DIR="${OUT_DIR:-$SRC_ROOT/out}"
+# Resolve caller-relative inputs before changing to the source and staging dirs.
+[[ "$OUT_DIR" == /* ]] || OUT_DIR="$PWD/$OUT_DIR"
+[[ "$BOOT_TEMPLATE" == /* ]] || BOOT_TEMPLATE="$PWD/$BOOT_TEMPLATE"
+[[ "$MAGISKBOOT" == /* ]] || MAGISKBOOT="$PWD/$MAGISKBOOT"
+
 ARCH="${ARCH:-arm64}"
 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 CROSS_COMPILE_ARM32="${CROSS_COMPILE_ARM32:-arm-linux-gnueabi-}"
@@ -307,34 +312,49 @@ echo "=== [5/5] Repacking dual boot images ==="
 
 KSU_FORCE_FEATURES="${KSU_FORCE_FEATURES:-kernel_umount:1}"
 
-repack_boot_image() {
+repack_boot_image() (
     local out_img="$1"
     local extra_cmdline="$2"
-    local repack_dir="$OUT_DIR/repack_tmp"
-    local img_size
+    local repack_dir img_size kernel_size
 
-    rm -rf "$repack_dir"
-    mkdir -p "$repack_dir"
-    (
-        cd "$repack_dir"
-        "$MAGISKBOOT" unpack -h "$BOOT_TEMPLATE"
-        cp "$IMAGE_PATH" kernel
-        if [ -f header ] && [ -n "$extra_cmdline" ]; then
-            sed -i "s/^cmdline=.*/& ${extra_cmdline}/" header
-            echo "[+] Appended to $(basename "$out_img") cmdline: $extra_cmdline"
-        fi
-        "$MAGISKBOOT" repack "$BOOT_TEMPLATE" "$out_img"
-    )
-    rm -rf "$repack_dir"
+    # Private sibling workspace; traps live only in this function's subshell.
+    repack_dir=$(mktemp -d -- "${out_img%/*}/.rmx3357-repack.XXXXXXXX") || exit 1
+    trap 'rm -rf -- "${repack_dir:?}"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cd -P -- "$repack_dir" || exit 1
 
-    img_size=$(stat -c%s "$out_img")
-    echo "Generated $out_img size: $img_size bytes"
+    # Preserve the packed ramdisk. Image.gz replaces the old compressed kernel.
+    "$MAGISKBOOT" unpack -n -h "$BOOT_TEMPLATE" || exit 1
+    cp -- "$IMAGE_PATH" kernel || exit 1
+    if [ -n "$extra_cmdline" ]; then
+        sed -i "s/^cmdline=.*/& ${extra_cmdline}/" header || exit 1
+        echo "[+] Appended to $(basename "$out_img") cmdline: $extra_cmdline"
+    fi
+    "$MAGISKBOOT" repack "$BOOT_TEMPLATE" candidate.img || exit 1
+
+    img_size=$(stat -c%s candidate.img) || exit 1
     if [ "$img_size" -ne 33554432 ]; then
         echo "::error::Boot image size ($img_size) != 33554432 (32 MB) for $out_img"
         exit 1
     fi
+    # Compare packed ramdisk and DT, not bootability or signature validity.
+    python3 -IB "$SRC_ROOT/tools/rmx3357/board-gate/board_gate.py" \
+        --baseline "$BOOT_TEMPLATE" --baseline-sha256 "$EXPECTED_BOOT_SHA256" -- candidate.img || exit 1
+
+    # The validated RMX3357 v2 profile places Image.gz at offset 2048.
+    kernel_size=$(od --endian=little -An -tu4 -j8 -N4 candidate.img | tr -d '[:space:]') || exit 1
+    if [ "$kernel_size" != "$IMAGE_SIZE" ] ||
+        ! cmp -s -n "$IMAGE_SIZE" -i 0:2048 "$IMAGE_PATH" candidate.img; then
+        echo "::error::Packaged kernel does not match Image.gz"
+        exit 1
+    fi
+    # Atomic rename only; do not copy on a cross-filesystem error.
+    python3 -IB -c 'import os, sys; os.replace("candidate.img", sys.argv[1])' "$out_img" || exit 1
+    echo "Generated $out_img size: $img_size bytes"
     echo "[+] Boot image size OK: 33554432 bytes."
-}
+)
 
 CMDLINE_ENFORCING="phx_rus_conf.main_on=0"
 CMDLINE_PERMISSIVE="androidboot.selinux=permissive enforcing=0 phx_rus_conf.main_on=0"

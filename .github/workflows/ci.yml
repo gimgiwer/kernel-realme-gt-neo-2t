@@ -313,20 +313,54 @@ jobs:
             exit 1
           fi
 
+          # The public feed describes the published ZIP, not the next build.
+          set -o pipefail
+          REPO=gimgiwer/kernel-realme-gt-neo-2t
+          ZIP=rmx3357-neocore-companion.zip
+          BASE_URL="https://github.com/$REPO/releases/download"
+          LIVE=userspace/module/update.json
+          LIVE_VERSION=$(jq -er '.version | strings' "$LIVE")
+          LIVE_CODE=$(jq -er '.versionCode | numbers' "$LIVE")
+          LIVE_URL="https://github.com/$REPO/releases/latest/download/$ZIP"
+          if [[ ! "$LIVE_VERSION" =~ ^v[0-9][0-9A-Za-z._-]*$ || ! "$LIVE_CODE" =~ ^[1-9][0-9]{0,9}$ ]] ||
+             ! jq -e --arg url "$LIVE_URL" '.zipUrl == $url' "$LIVE" >/dev/null; then
+            echo "::error::Invalid public companion manifest or unexpected latest URL"
+            exit 1
+          fi
+          # Consult the canonical repository; never fetch a URL supplied by a PR.
+          DIGEST=$(curl -fsS --retry 2 --max-time 45 "https://api.github.com/repos/$REPO/releases/latest" |
+            jq -er --arg tag "$LIVE_VERSION" --arg url "$BASE_URL/$LIVE_VERSION/$ZIP" '
+              select(.tag_name == $tag) | .assets[] |
+              select(.browser_download_url == $url) | .digest | strings | select(test("^sha256:[a-f0-9]{64}$"))')
+          curl -fsSL --retry 2 --max-time 90 "$LIVE_URL" -o out/published.zip
+          printf '%s  out/published.zip\n' "${DIGEST#sha256:}" | sha256sum -c -
+          unzip -p out/published.zip module.prop > out/published.prop
+          if [ "$LIVE_VERSION" != "$(sed -n 's/^version=//p' out/published.prop)" ] ||
+             [ "$LIVE_CODE" != "$(sed -n 's/^versionCode=//p' out/published.prop)" ]; then
+            echo "::error::Public feed does not match the published companion"
+            exit 1
+          fi
+
           MOD_VERSION=$(sed -n 's/^version=//p' "$STAGING_DIR/module.prop")
           MOD_VERCODE=$(sed -n 's/^versionCode=//p' "$STAGING_DIR/module.prop")
-          if [[ ! "$MOD_VERCODE" =~ ^[0-9]+$ ]] ||
-             [ "$MOD_VERCODE" != "$(jq -r '.versionCode' "$STAGING_DIR/update.json")" ] ||
-             [ "$MOD_VERSION" != "$(jq -r '.version' "$STAGING_DIR/update.json")" ]; then
-            echo "::error::Companion version metadata disagrees between module.prop and update.json"
+          if [[ ! "$MOD_VERSION" =~ ^v[0-9][0-9A-Za-z._-]*$ || ! "$MOD_VERCODE" =~ ^[1-9][0-9]{0,9}$ ]] ||
+             (( MOD_VERCODE < LIVE_CODE )) ||
+             { [ "$MOD_VERSION" != "$LIVE_VERSION" ] && (( MOD_VERCODE == LIVE_CODE )); }; then
+            echo "::error::Invalid or non-increasing companion version"
             exit 1
           fi
           if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$MOD_VERSION" ]; then
             echo "::error::Tag $REF_NAME does not match companion version $MOD_VERSION"
             exit 1
           fi
-
+          # Only rewrite the copy inside the candidate package.
+          jq -n --arg version "$MOD_VERSION" --argjson code "$MOD_VERCODE" \
+            --arg url "$BASE_URL/$MOD_VERSION/$ZIP" \
+            '{version: $version, versionCode: $code, zipUrl: $url}' > "$STAGING_DIR/update.json"
           (cd "$STAGING_DIR" && zip -r9 ../../out/rmx3357-neocore-companion.zip . -x "*.git*")
+          for file in module.prop update.json; do
+            unzip -p "out/$ZIP" "$file" | cmp - "$STAGING_DIR/$file"
+          done
           rm -rf "$STAGING_DIR" out/modules_dl
           sha256sum out/rmx3357-neocore-companion.zip
 

@@ -137,12 +137,13 @@ static int __schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_u
 int schedutil_set_up_rate_limit_us(int cpu, unsigned int rate_limit_us);
 int schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_us);
 
+static void sugov_update_active_policies(unsigned int profile);
+static void sugov_profile_rate_limits(int first_cpu, unsigned int prof,
+				      unsigned int *up_us,
+				      unsigned int *down_us);
+
 static void apply_sched_power_profile_locked(unsigned int profile)
 {
-	unsigned int up_us = sched_profiles[profile].up_rate_delay_us;
-	unsigned int down_little_us = sched_profiles[profile].down_rate_delay_little_us;
-	unsigned int down_mid_us = sched_profiles[profile].down_rate_delay_mid_us;
-	unsigned int down_prime_us = sched_profiles[profile].down_rate_delay_prime_us;
 #if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
 	struct ppm_limit_data core_limit[3];
 #endif
@@ -163,13 +164,7 @@ static void apply_sched_power_profile_locked(unsigned int profile)
 	mt_ppm_forcelimit_cpu_core(3, core_limit);
 #endif
 
-	__schedutil_set_up_rate_limit_us(0, up_us, true);
-	__schedutil_set_down_rate_limit_us(0, down_little_us, true);
-	__schedutil_set_up_rate_limit_us(4, up_us, true);
-	__schedutil_set_down_rate_limit_us(4, down_mid_us, true);
-	__schedutil_set_up_rate_limit_us(7, up_us, true);
-	__schedutil_set_down_rate_limit_us(7, down_prime_us, true);
-	sugov_notify_eeff_cap_changed();
+	sugov_update_active_policies(profile);
 	oplus_touch_set_high_frame_rate(profile == SCHED_PROFILE_SUPER_POWERSAVING ? 0 : 1);
 }
 
@@ -1468,7 +1463,18 @@ static struct kobj_type sugov_tunables_ktype = {
 
 struct cpufreq_governor schedutil_gov;
 
-void sugov_notify_eeff_cap_changed(void)
+static void sugov_refresh_profile_rates(int cpu, int first_cpu,
+					unsigned int profile)
+{
+	unsigned int up_us, down_us;
+
+	/* The cluster's first CPU can be offline. */
+	sugov_profile_rate_limits(first_cpu, profile, &up_us, &down_us);
+	__schedutil_set_up_rate_limit_us(cpu, up_us, true);
+	__schedutil_set_down_rate_limit_us(cpu, down_us, true);
+}
+
+static void sugov_update_active_policies(unsigned int profile)
 {
 	cpumask_var_t visited;
 	bool has_visited;
@@ -1488,16 +1494,20 @@ void sugov_notify_eeff_cap_changed(void)
 		if (!policy)
 			continue;
 
+		down_read(&policy->rwsem);
 		if (has_visited)
 			cpumask_or(visited, visited, policy->cpus);
 
-		down_read(&policy->rwsem);
-		if (policy->governor == &schedutil_gov) {
+		if (policy->governor == &schedutil_gov &&
+		    policy->governor_data) {
 			sg_policy = policy->governor_data;
-			if (sg_policy) {
-				WRITE_ONCE(sg_policy->need_freq_update, true);
-				WRITE_ONCE(sg_policy->limits_changed, true);
-			}
+			if (profile < SCHED_PROFILE_MAX &&
+			    (has_visited || cpu == policy->cpu))
+				sugov_refresh_profile_rates(
+					cpu, sg_policy->first_cpu, profile);
+
+			WRITE_ONCE(sg_policy->need_freq_update, true);
+			WRITE_ONCE(sg_policy->limits_changed, true);
 		}
 		up_read(&policy->rwsem);
 		cpufreq_cpu_put(policy);
@@ -1506,6 +1516,11 @@ void sugov_notify_eeff_cap_changed(void)
 
 	if (has_visited)
 		free_cpumask_var(visited);
+}
+
+void sugov_notify_eeff_cap_changed(void)
+{
+	sugov_update_active_policies(SCHED_PROFILE_MAX);
 }
 
 static int __schedutil_set_down_rate_limit_us(int cpu, unsigned int rate_limit_us,

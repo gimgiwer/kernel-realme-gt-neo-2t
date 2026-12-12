@@ -289,8 +289,24 @@ def companion(out, receipt):
     return stream_hash(package.open("rb"))
 
 
+def read_module_index(stream, base):
+    """Check path coverage, not the ELF dependency graph computed by depmod."""
+    digest = hashlib.sha256()
+    rows = {}
+    for line in stream:
+        digest.update(line)
+        module, colon, deps = line.decode("ascii").partition(":")
+        path = base + module
+        require(
+            colon and line.endswith(b"\n") and path not in rows, "invalid modules.dep"
+        )
+        rows[path] = [base + dep for dep in deps.split()]
+    return digest.hexdigest(), rows
+
+
 def bundle_files(bundle):
     expected = {}
+    index = {}
     with tarfile.open(bundle, "r:gz") as tar:
         for entry in tar:
             if entry.isdir():
@@ -304,9 +320,25 @@ def bundle_files(bundle):
                 and name not in expected,
                 "invalid module bundle",
             )
-            expected[name] = stream_hash(tar.extractfile(entry))
+            stream = tar.extractfile(entry)
+            if stream is None:
+                raise ValueError("unreadable module bundle entry")
+            if re.fullmatch(r"lib/modules/[^/]+/modules\.dep", entry.name):
+                with stream:
+                    require(entry.size and not index, "empty or duplicate modules.dep")
+                    expected[name], index = read_module_index(
+                        stream, name.removesuffix("modules.dep")
+                    )
+            else:
+                expected[name] = stream_hash(stream)
     check_uncompressed(expected)
-    require(any(n.endswith(".ko") for n in expected), "empty module bundle")
+    modules = {name for name in expected if name.endswith(".ko")}
+    require(modules, "empty module bundle")
+    require(index.keys() == modules, "missing or stale modules.dep")
+    require(
+        all(dep in modules for row in index.values() for dep in row),
+        "unknown dependency in modules.dep",
+    )
     return expected
 
 

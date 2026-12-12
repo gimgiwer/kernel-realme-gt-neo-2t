@@ -22,6 +22,7 @@ KO = "lib/modules/4.19.191+/kernel/test.ko"
 DEP = "lib/modules/4.19.191+/modules.dep"
 ORDER = "lib/modules/4.19.191+/modules.order"
 BUILT = b"kernel/test.ko\n"
+INDEX = b"kernel/test.ko:\n"
 
 
 class Stock(unittest.TestCase):
@@ -35,9 +36,13 @@ class Stock(unittest.TestCase):
         self.module_bundle()
 
     def module_bundle(
-        self, content=b"current", bundle=True, *, order=BUILT, extra=None
+        self, content=b"current", bundle=True, *, order=BUILT, extra=None, dep=INDEX
     ):
-        entries = {KO: content, DEP: b"test.ko:", ORDER: order}
+        entries = {KO: content, ORDER: order}
+        if dep is not None:
+            entries[DEP] = dep
+        elif bundle:
+            (self.out / "modules_stage" / DEP).unlink(missing_ok=True)
         if extra:
             entries[extra] = b"extra"
         if bundle:
@@ -231,10 +236,43 @@ class Stock(unittest.TestCase):
                 g.companion(self.root, receipt)
             (self.out / "modules_stage" / name).unlink()
 
+    def test_bad_module_indices_in_matching_archives(self):
+        for dep in (
+            None,
+            b"",
+            b"kernel/test.ko\n",
+            b"kernel/test.ko:",
+            b"kernel/test.ko:\n" * 2,
+            b"kernel/old/test.ko:\n",
+            b"kernel/test.ko: kernel/removed.ko\n",
+        ):
+            self.module_bundle(dep=dep)
+            receipt = self.stage()
+            with (
+                self.subTest(dep=dep, check="kernel"),
+                self.assertRaisesRegex(ValueError, "modules.dep"),
+            ):
+                g.kernel(self.out)
+            with (
+                self.subTest(dep=dep, check="companion"),
+                self.assertRaisesRegex(ValueError, "modules.dep"),
+            ):
+                g.companion(self.root, receipt)
+
+    def test_partial_module_index(self):
+        self.module_bundle(
+            order=BUILT + b"kernel/second.ko\n",
+            extra=KO.replace("test.ko", "second.ko"),
+        )
+        self.stage()
+        with self.assertRaisesRegex(ValueError, "modules.dep"):
+            g.kernel(self.out)
+
     def test_same_basename_at_distinct_ordered_paths(self):
         self.module_bundle(
             order=BUILT + b"kernel/second/test.ko\n",
             extra=KO.replace("test.ko", "second/test.ko"),
+            dep=b"kernel/second/test.ko: kernel/test.ko\n" + INDEX,
         )
         receipt = self.stage()
         self.assertEqual(g.kernel(self.out), receipt)

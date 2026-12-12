@@ -82,6 +82,11 @@ if [ -z "$CLANG_CC" ] || [ ! -x "$CLANG_CC" ]; then
     exit 1
 fi
 
+if [ "${NEOCORE_COLOROS17_BPF:-0}" = 1 ]; then
+    "$CLANG_CC" -std=c11 -fsyntax-only "$BUILD_TOOLS_DIR/check_coloros17_uapi.c"
+    echo "[+] ColorOS 17 BPF map IDs, socket helpers and SKB layout OK."
+fi
+
 # Setup ccache if available
 if command -v ccache &>/dev/null; then
     export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$SRC_ROOT}"
@@ -246,6 +251,15 @@ if [ "$TP_SYM" != "T" ]; then
     exit 1
 fi
 echo "[+] Touchpanel symbol OK: oplus_touch_set_high_frame_rate is strong text (T)."
+
+# Both stock conninfra.ko and fpsgo.ko import this symbol, even on release.
+DDEBUG_CRC=$(awk '$2 == "__dynamic_pr_debug" && $3 == "vmlinux" {print $1}' \
+    "$OUT_DIR/Module.symvers")
+if [ "$DDEBUG_CRC" != "0x44b1d426" ]; then
+    echo "::error::RMX3357 requires __dynamic_pr_debug CRC 0x44b1d426, got ${DDEBUG_CRC:-missing}"
+    exit 1
+fi
+echo "[+] Verified vendor __dynamic_pr_debug CRC: $DDEBUG_CRC"
 echo "::endgroup::"
 
 # Image size verification and module packaging

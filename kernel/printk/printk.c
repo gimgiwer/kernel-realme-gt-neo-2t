@@ -26,6 +26,7 @@
 #include <linux/nmi.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/dynamic_debug.h>
 #include <linux/delay.h>
 #include <linux/smp.h>
 #include <linux/security.h>
@@ -2291,6 +2292,18 @@ asmlinkage __visible int printk(const char *fmt, ...)
 	return r;
 }
 EXPORT_SYMBOL(printk);
+
+#if defined(CONFIG_MACH_MT6893) && defined(CONFIG_MODULES) && !defined(CONFIG_DYNAMIC_DEBUG)
+/*
+ * RMX3357 ships conninfra.ko and fpsgo.ko built with dynamic debug.
+ * Preserve their printk ABI while keeping pr_debug() disabled, just
+ * like the built-in call sites in a non-dynamic-debug kernel.
+ */
+void __dynamic_pr_debug(struct _ddebug *descriptor, const char *fmt, ...)
+{
+}
+EXPORT_SYMBOL(__dynamic_pr_debug);
+#endif
 
 #else /* CONFIG_PRINTK */
 

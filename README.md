@@ -8,6 +8,14 @@
 
 [English](#english) | [Русский](#русский)
 
+**Licensing.** [GPL-3.0-only](LICENSE) covers all original standalone NeoCore code owned by gimgiwer, regardless of language. Where gimgiwer owns all rights to a separable original contribution to the kernel, gimgiwer also offers that contribution separately under GPL-3.0-only.
+
+The Linux kernel as a whole, including integrated changes, remains under [GPL-2.0-only with the Linux syscall exception](COPYING). KernelSU Next uses [GPLv3](KernelSU-Next/LICENSE) at the project level and [GPLv2](KernelSU-Next/kernel/LICENSE) for its kernel code. Specific file licenses and third-party notices remain in effect.
+
+**Лицензии.** [GPL-3.0-only](LICENSE) распространяется на весь самостоятельный оригинальный код NeoCore, права на который принадлежат gimgiwer, независимо от языка программирования. Отделимые оригинальные части изменений ядра, все права на которые принадлежат gimgiwer, также можно использовать отдельно по GPL-3.0-only.
+
+Ядро Linux целиком, включая встроенные изменения, остаётся под [GPL-2.0-only с исключением для системных вызовов](COPYING). Для проекта KernelSU Next указана [GPLv3](KernelSU-Next/LICENSE), для его кода в ядре — [GPLv2](KernelSU-Next/kernel/LICENSE). Лицензии отдельных файлов и условия сторонних правообладателей сохраняют силу.
+
 ---
 
 <a name="english"></a>

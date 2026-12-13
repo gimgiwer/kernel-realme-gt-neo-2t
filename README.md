@@ -23,6 +23,10 @@ The Linux kernel as a whole, including integrated changes, remains under [GPL-2.
 
 Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`), targeting stock firmware **`RMX3357_13.1.0.500(CN01)`** (realme UI 4.0 / Android 13). Current release: **v2026.12.10**.
 
+[Report a bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Download collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
+
+On a computer with Python 3.11+ and ADB, connect one phone and authorize USB debugging. Reproduce the issue, then run `python3 collect.py` from the download directory. On Windows use `py -3 collect.py`. For Bluetooth audio, keep playback active. Review `report.json` inside the ZIP and attach it manually. The script needs no root and stores selected system fields and event counts. Raw logs, device names and addresses stay out of the ZIP. Missing values may indicate restricted access. Enter the exact ROM, kernel and companion versions in the form.
+
 ### Contents
 
 - [Release artifacts](#release-artifacts)
@@ -206,6 +210,10 @@ Realme labels the public kernel base OS 13.0.0. NeoCore adapts that base to `RMX
 ## Русский
 
 Ядро Linux 4.19.191 для **Realme GT Neo 2T** (`RMX3357` / `RE5469`) на платформе **MediaTek Dimensity 1200 5G** (`MT6893`). Собрано под стоковую прошивку **`RMX3357_13.1.0.500(CN01)`** (realme UI 4.0 / Android 13). Версия: **v2026.12.10**.
+
+[Сообщить об ошибке](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_ru.yml) · [Скачать collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
+
+Подключите один телефон к компьютеру с Python 3.11+ и ADB и разрешите отладку по USB. Воспроизведите проблему и в каталоге загрузки выполните `python3 collect.py`, в Windows — `py -3 collect.py`. При проблемах со звуком Bluetooth оставьте воспроизведение включённым. Проверьте `report.json` внутри ZIP и прикрепите архив вручную. Скрипт работает без root и сохраняет выбранные параметры системы и счётчики событий. Полные журналы, имена устройств и адреса в ZIP не попадают. Часть значений может быть недоступна. Точные версии прошивки, ядра и компаньона укажите в форме.
 
 ### Содержание
 

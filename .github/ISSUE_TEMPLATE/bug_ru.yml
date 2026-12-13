@@ -1,0 +1,72 @@
+name: Ошибка в NeoCore (Русский)
+description: Сообщить о проблеме на RMX3357.
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        Воспроизведите проблему и запустите [collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py) на компьютере с Python 3.11+ и ADB. При проблемах со звуком оставьте воспроизведение включённым. Проверьте ZIP перед отправкой. Root не нужен, автоматической отправки нет. Не публикуйте полные журналы и серийные номера.
+
+        ```sh
+        python3 collect.py
+        ```
+  - type: input
+    id: rom
+    attributes:
+      label: Устройство и прошивка
+      description: Модель, точный выпуск или номер сборки прошивки, чистая установка или обновление.
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Ядро и компаньон
+      description: Тег или ссылка на сборку CI, вариант Release или Development и версия компаньона. Если его нет, укажите это.
+    validations:
+      required: true
+  - type: dropdown
+    id: baseline
+    attributes:
+      label: Сравнение
+      description: Укажите результат уже проведённого сравнения. Специально перепрошиваться не нужно.
+      options:
+        - Повторяется и на стоковом ядре
+        - Воспроизводится только на NeoCore
+        - Не сравнивал
+        - Другое или неизвестно
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Модификации
+      description: Активные модули KernelSU или Magisk и изменённые настройки. Если их нет, так и напишите.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+      description: Что вы сделали и как часто возникает проблема?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Ожидаемый и фактический результат
+      description: Если знаете, укажите последнюю рабочую версию.
+    validations:
+      required: true
+  - type: textarea
+    id: boot
+    attributes:
+      label: Загрузка и стабильность
+      description: Для зависаний или перезагрузок укажите время работы, нагрузку, подключение зарядки и доступность ADB.
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Диагностика
+      description: Перетащите сюда проверенный ZIP. Если собрать его не удалось, укажите причину или добавьте короткий обезличенный фрагмент журнала.
+    validations:
+      required: true

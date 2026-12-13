@@ -1,0 +1,72 @@
+name: NeoCore bug report (English)
+description: Report a reproducible issue on RMX3357.
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        Reproduce the issue, then run [collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py) with Python 3.11+ and ADB on your computer. For audio issues keep playback active. Review the ZIP before attaching it. No root or automatic upload. Do not post full logs or serial numbers.
+
+        ```sh
+        python3 collect.py
+        ```
+  - type: input
+    id: rom
+    attributes:
+      label: Device and ROM
+      description: Model, exact ROM release or build ID, clean install or update.
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and companion
+      description: Release tag or CI run URL, release or development variant, companion version. If missing, say so.
+    validations:
+      required: true
+  - type: dropdown
+    id: baseline
+    attributes:
+      label: Comparison
+      description: Report what you already tested. No flashing required.
+      options:
+        - Also happens on stock kernel
+        - Only reproduced on NeoCore
+        - Not compared
+        - Other or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Modifications
+      description: Active KernelSU or Magisk modules and custom settings, or none.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do and how often does it happen?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+      description: Include the last working version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: boot
+    attributes:
+      label: Boot and stability
+      description: For freezes or reboots include uptime, load, charging state and whether ADB still responds.
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Diagnostics
+      description: Drag the reviewed ZIP here. If unavailable, explain why or include a short redacted excerpt.
+    validations:
+      required: true

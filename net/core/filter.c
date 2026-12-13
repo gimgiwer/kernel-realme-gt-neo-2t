@@ -35,6 +35,7 @@
 #include <linux/if_arp.h>
 #include <linux/gfp.h>
 #include <net/inet_common.h>
+#include <net/netns/generic.h>
 #include <net/ip.h>
 #include <net/protocol.h>
 #include <net/netlink.h>
@@ -4079,6 +4080,49 @@ static const struct bpf_func_proto bpf_get_socket_cookie_proto = {
 	.arg1_type      = ARG_PTR_TO_CTX,
 };
 
+/* Keep struct net unchanged for vendor modules. */
+static unsigned int bpf_net_cookie_id __read_mostly;
+static bool bpf_net_cookie_ready __ro_after_init;
+
+static int __net_init bpf_net_cookie_init(struct net *net)
+{
+	static atomic64_t next_cookie = ATOMIC64_INIT(0);
+	u64 *cookie = net_generic(net, bpf_net_cookie_id);
+
+	*cookie = atomic64_inc_return(&next_cookie);
+	return 0;
+}
+
+static struct pernet_operations bpf_net_cookie_ops = {
+	.init = bpf_net_cookie_init,
+	.id = &bpf_net_cookie_id,
+	.size = sizeof(u64),
+};
+
+static int __init bpf_register_net_cookie(void)
+{
+	int err = register_pernet_subsys(&bpf_net_cookie_ops);
+
+	bpf_net_cookie_ready = !err;
+	return err;
+}
+subsys_initcall(bpf_register_net_cookie);
+
+BPF_CALL_1(bpf_get_netns_cookie_sock, struct sock *, sk)
+{
+	struct net *net = sk ? sock_net(sk) : &init_net;
+	const u64 *cookie = net_generic(net, bpf_net_cookie_id);
+
+	return *cookie;
+}
+
+static const struct bpf_func_proto bpf_get_netns_cookie_sock_proto = {
+	.func = bpf_get_netns_cookie_sock,
+	.gpl_only = false,
+	.ret_type = RET_INTEGER,
+	.arg1_type = ARG_PTR_TO_CTX_OR_NULL,
+};
+
 BPF_CALL_1(bpf_get_socket_cookie_sock, struct sock *, sk)
 {
 	return sock_gen_cookie(sk);
@@ -5129,12 +5173,17 @@ sock_filter_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 	/* inet and inet6 sockets are created in a process
 	 * context so there is always a valid uid/gid
 	 */
+	case BPF_FUNC_get_current_pid_tgid:
+		return &bpf_get_current_pid_tgid_proto;
 	case BPF_FUNC_get_current_uid_gid:
 		return &bpf_get_current_uid_gid_proto;
 	case BPF_FUNC_get_local_storage:
 		return &bpf_get_local_storage_proto;
 	case BPF_FUNC_get_socket_cookie:
 		return &bpf_get_socket_cookie_sock_proto;
+	case BPF_FUNC_get_netns_cookie:
+		return bpf_net_cookie_ready ? &bpf_get_netns_cookie_sock_proto :
+					      NULL;
 #ifdef CONFIG_INET
 	case BPF_FUNC_sk_storage_get:
 		return &bpf_sk_storage_get_cg_sock_proto;

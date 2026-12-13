@@ -10,6 +10,8 @@ _Static_assert(BPF_MAP_TYPE_DEVMAP_HASH == 25, "device hash ABI");
 _Static_assert(BPF_MAP_TYPE_RINGBUF == 27, "ring buffer ABI");
 _Static_assert(BPF_FUNC_sk_storage_get == 107, "socket storage get ABI");
 _Static_assert(BPF_FUNC_sk_storage_delete == 108, "socket storage delete ABI");
+_Static_assert(BPF_FUNC_get_netns_cookie == 122,
+	       "network namespace cookie ABI");
 
 _Static_assert(offsetof(struct __sk_buff, sk_legacy) == 160, "legacy socket");
 _Static_assert(offsetof(struct __sk_buff, gso_segs) == 164, "GSO count");

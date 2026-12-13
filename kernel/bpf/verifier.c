@@ -2486,7 +2486,10 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
 		expected_type = CONST_PTR_TO_MAP;
 		if (type != expected_type)
 			goto err_type;
-	} else if (arg_type == ARG_PTR_TO_CTX) {
+	} else if (arg_type == ARG_PTR_TO_CTX ||
+		   arg_type == ARG_PTR_TO_CTX_OR_NULL) {
+		if (arg_type == ARG_PTR_TO_CTX_OR_NULL && register_is_null(reg))
+			return 0;
 		expected_type = PTR_TO_CTX;
 		if (type != expected_type)
 			goto err_type;

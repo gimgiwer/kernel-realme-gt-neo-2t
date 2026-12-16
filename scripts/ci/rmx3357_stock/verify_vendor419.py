@@ -3,6 +3,8 @@
 Keep next to scripts/ci/rmx3357_stock/gate.py. Run with Python 3.11+, kmod,
 binutils, lpdump and dump.erofs. No kernel module is inserted or rewritten.
 Example: python3 -IB verify_vendor419.py --out OUT --super-raw super.raw
+Use --vendor-image vendor.img instead for a single EROFS payload without LP checks.
+Only two inventories are recognized: all ten modules or the same set minus fpsgo.
 
 Status 0 requires the complete inventory, including files outside modules.load.
 Status 1 indicates an ABI mismatch; status 2 indicates bad inputs or tooling.
@@ -87,7 +89,26 @@ def load_order(graph, roots):
     return done
 
 
-def extract(raw, folder):
+INDEXES = {"modules.load", "modules.dep", "modules.alias", "modules.softdep"}
+
+
+def inventory(files, requested):
+    full = {name + ".ko" for name in EXPECTED}
+    modules = files - INDEXES
+    active = full - {"fpsgo.ko"}
+    require(
+        INDEXES <= files and modules in (full, active), "unexpected vendor inventory"
+    )
+    require(
+        len(set(requested)) == len(requested) and set(requested) == active,
+        "bad modules.load",
+    )
+    return modules
+
+
+def extent(raw, standalone):
+    if standalone:
+        return 0, raw.stat().st_size
     slots = [vendor_extent(text("lpdump", "-s", str(slot), raw)) for slot in (0, 1)]
     offset, size = slots[0]
     require(
@@ -95,6 +116,11 @@ def extract(raw, folder):
         "vendor extent outside raw super or inconsistent slots",
     )
 
+    return offset, size
+
+
+def extract(raw, folder, standalone):
+    offset, size = extent(raw, standalone)
     digest = hashlib.sha256()
     with raw.open("rb") as stream:
         stream.seek(offset)
@@ -109,27 +135,25 @@ def extract(raw, folder):
         return run("dump.erofs", f"--offset={offset}", f"--path={path}", option, raw)
 
     listing = get("/lib/modules", "--ls").decode("ascii")
-    modules = set()
+    files = set()
     for line in listing.splitlines():
-        if ".ko" in line:
-            cols = line.split()
+        cols = line.split()
+        if not cols or not cols[0].isdigit() or cols[-1] in (".", ".."):
+            continue
+        require(
+            len(cols) == 3 and cols[1] == "1" and cols[2] not in files,
+            "vendor entry is not a unique regular file",
+        )
+        files.add(cols[2])
+    requested = get("/lib/modules/modules.load").decode("ascii").split()
+    modules = inventory(files, requested)
+    if "fpsgo.ko" not in modules:
+        for index in ("modules.alias", "modules.softdep"):
             require(
-                len(cols) == 3 and cols[1] == "1" and cols[2] not in modules,
-                "vendor module is not a unique regular file",
+                b"fpsgo" not in get("/lib/modules/" + index), "stale fpsgo reference"
             )
-            modules.add(cols[2])
-    require(
-        modules == {name + ".ko" for name in EXPECTED}, "unexpected vendor inventory"
-    )
     for name in modules:
         (folder / name).write_bytes(get("/lib/modules/" + name))
-    requested = get("/lib/modules/modules.load").decode("ascii").split()
-    require(
-        requested
-        and len(set(requested)) == len(requested)
-        and set(requested) <= modules,
-        "bad modules.load",
-    )
     graph = {}
     for line in get("/lib/modules/modules.dep").decode("ascii").splitlines():
         name, deps = line.split(":")
@@ -144,6 +168,7 @@ def extract(raw, folder):
     order = load_order(graph, [BASE + n for n in requested])
     return {
         "vendor_offset": offset,
+        "lp_slots_checked": 0 if standalone else 2,
         "vendor_bytes": size,
         "vendor_sha256": digest.hexdigest(),
         "modules_load": [Path(n).stem for n in requested],
@@ -273,7 +298,11 @@ def audit(core, rows, graph, closure):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--super-raw", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--super-raw", type=Path)
+    source.add_argument(
+        "--vendor-image", type=Path, help="Standalone EROFS, no LP checks"
+    )
     parser.add_argument(
         "--boot", type=Path, help="Also require exact boot-v2 kernel bytes"
     )
@@ -281,7 +310,8 @@ def main():
     facts, core = kernel(args.out, args.boot)
     with tempfile.TemporaryDirectory() as work:
         folder = Path(work)
-        packed, graph = extract(gate.regular(args.super_raw).resolve(), folder)
+        raw = gate.regular(args.super_raw or args.vendor_image).resolve()
+        packed, graph = extract(raw, folder, bool(args.vendor_image))
         rows = {p.stem: inspect(p, facts["vermagic"]) for p in folder.glob("*.ko")}
         result = audit(core, rows, graph, packed["dependency_closure"])
     print(json.dumps({**facts, **packed, **result}, indent=2))

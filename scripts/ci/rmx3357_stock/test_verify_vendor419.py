@@ -39,6 +39,46 @@ class Vendor(unittest.TestCase):
             self.core, self.rows, self.graph, v.load_order(self.graph, ["wifi"])
         )
 
+    def test_both_inventories(self):
+        full = {name + ".ko" for name in v.EXPECTED}
+        active = full - {"fpsgo.ko"}
+        for cohort in (full, active):
+            self.assertEqual(v.inventory(cohort | v.INDEXES, sorted(active)), cohort)
+
+    def test_unexpected_files_and_missing_modules(self):
+        full = {name + ".ko" for name in v.EXPECTED} | v.INDEXES
+        active = full - {"fpsgo.ko"}
+        requested = sorted(active - v.INDEXES)
+        for group in (active, full):
+            for filename in active:
+                with (
+                    self.subTest(group=len(group), missing=filename),
+                    self.assertRaises(ValueError),
+                ):
+                    v.inventory(group - {filename}, requested)
+            for extra in (
+                "spoof.ko",
+                "extra.ko.xz",
+                "modules.dep.bin",
+                "modules.alias.bin",
+            ):
+                with (
+                    self.subTest(group=len(group), extra=extra),
+                    self.assertRaises(ValueError),
+                ):
+                    v.inventory(group | {extra}, requested)
+            for invalid in (
+                requested[1:],
+                requested + requested[:1],
+                requested + ["fpsgo.ko"],
+                [],
+            ):
+                with (
+                    self.subTest(group=len(group), requested=invalid),
+                    self.assertRaises(ValueError),
+                ):
+                    v.inventory(group, invalid)
+
     def test_outside_cohort_not_silently_approved(self):
         result = self.check()
         self.assertEqual(result["failed"], ["other"])

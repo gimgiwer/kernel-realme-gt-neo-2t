@@ -87,10 +87,12 @@ if [ -z "$CLANG_CC" ] || [ ! -x "$CLANG_CC" ]; then
     exit 1
 fi
 
-if [ "${NEOCORE_COLOROS17_BPF:-0}" = 1 ]; then
-    "$CLANG_CC" -std=c11 -fsyntax-only "$BUILD_TOOLS_DIR/check_coloros17_uapi.c"
-    echo "[+] ColorOS 17 BPF map IDs, socket helpers and SKB layout OK."
+if [ "${NEOCORE_COLOROS17_BPF:-0}" != 0 ]; then
+    echo "::error::The kernel version override has been retired. Unset NEOCORE_COLOROS17_BPF."
+    exit 1
 fi
+"$CLANG_CC" -std=c11 -fsyntax-only "$BUILD_TOOLS_DIR/check_coloros17_uapi.c"
+echo "[+] ColorOS 17 BPF map IDs, socket helpers and SKB layout OK."
 
 # Setup ccache if available
 if command -v ccache &>/dev/null; then
@@ -361,11 +363,6 @@ CMDLINE_PERMISSIVE="androidboot.selinux=permissive enforcing=0 phx_rus_conf.main
 if [ -n "$KSU_FORCE_FEATURES" ]; then
     CMDLINE_ENFORCING="$CMDLINE_ENFORCING kernelsu.force_feature=$KSU_FORCE_FEATURES"
     CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE kernelsu.force_feature=$KSU_FORCE_FEATURES"
-fi
-
-if [ "${NEOCORE_COLOROS17_BPF:-0}" = 1 ]; then
-    CMDLINE_ENFORCING="$CMDLINE_ENFORCING neocore.coloros17_bpf=1"
-    CMDLINE_PERMISSIVE="$CMDLINE_PERMISSIVE neocore.coloros17_bpf=1"
 fi
 
 BOOT_IMAGES=(boot-rmx3357-neocore.img)

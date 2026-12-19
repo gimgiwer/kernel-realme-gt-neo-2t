@@ -58,6 +58,19 @@ def symvers(path, only_core=True):
     return entries
 
 
+def verify_cmdline(boot):
+    parts = boot[64:576].split(b"\0")[0] + boot[608:1632].split(b"\0")[0]
+    for arg in parts.split():
+        require(
+            arg.partition(b"=")[0] != b"neocore.coloros17_bpf",
+            "unexpected kernel version override",
+        )
+        require(
+            arg not in (b"androidboot.selinux=permissive", b"enforcing=0", b"selinux=0"),
+            "permissive boot argument",
+        )
+
+
 def verify_boot(out, core, failures):
     manifest = {}
     for row in (out / "SHA256SUMS.txt").read_text().splitlines():
@@ -72,12 +85,7 @@ def verify_boot(out, core, failures):
     ksize = struct.unpack_from("<I", boot, 8)[0]
     page, version = struct.unpack_from("<II", boot, 36)
     require((page, version) == (2048, 2), "unexpected Android boot header")
-    cmdline = (boot[64:576].split(b"\0")[0] + boot[608:1632].split(b"\0")[0]).split()
-    profile = [s for s in cmdline if s.startswith(b"neocore.coloros17_bpf=")]
-    require(profile == [b"neocore.coloros17_bpf=1"], "wrong ColorOS BPF profile")
-    require(
-        b"androidboot.selinux=permissive" not in cmdline, "permissive boot argument"
-    )
+    verify_cmdline(boot)
     packed = boot[page : page + ksize]
     require(packed == (out / "Image.gz").read_bytes(), "packaged kernel mismatch")
     image = gzip.decompress(packed)
@@ -93,6 +101,7 @@ def verify_boot(out, core, failures):
         "MACH_MT6893",
         "MODULES",
         "MODVERSIONS",
+        "BLK_CGROUP",
         "BPF",
         "BPF_SYSCALL",
         "CGROUP_BPF",
@@ -120,7 +129,7 @@ def verify_boot(out, core, failures):
         require(f"# CONFIG_{name} is not set" in lines, f"unexpected CONFIG_{name}")
     require("CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x0" in lines, "SysRq default")
     print(
-        "boot v2 / ARM64 / embedded release config / profile / all file hashes verified"
+        "boot v2 / ARM64 / embedded release config / command line / file hashes verified"
     )
 
     syms = {}

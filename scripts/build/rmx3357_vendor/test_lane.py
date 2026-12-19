@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import abi
 import lane
 import strict
 
@@ -24,6 +25,34 @@ def run_cli(mode, paths, *extra):
     return sp.run(
         args + list(extra), check=False, capture_output=True, text=True, timeout=60
     )
+
+
+class ReleaseCommandLine(unittest.TestCase):
+    def test_native_boot(self):
+        boot = bytearray(1632)
+        boot[64:69] = b"foo=0"
+        abi.verify_cmdline(boot)
+
+    def test_forbidden_arguments_in_both_header_fields(self):
+        for arg in (
+            b"neocore.coloros17_bpf=1",
+            b"neocore.coloros17_bpf",
+            b"androidboot.selinux=permissive",
+            b"enforcing=0",
+            b"selinux=0",
+        ):
+            for offset in (64, 608):
+                with self.subTest(arg=arg, offset=offset), self.assertRaises(ValueError):
+                    boot = bytearray(1632)
+                    boot[offset : offset + len(arg)] = arg
+                    abi.verify_cmdline(boot)
+
+    def test_argument_crosses_header_boundary(self):
+        boot = bytearray(1632)
+        boot[64:576] = b" neocore.".rjust(512)
+        boot[608:621] = b"coloros17_bpf"
+        with self.assertRaises(ValueError):
+            abi.verify_cmdline(boot)
 
 
 class Synthetic(unittest.TestCase):

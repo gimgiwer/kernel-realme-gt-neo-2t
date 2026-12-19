@@ -16,6 +16,7 @@
 #ifdef CONFIG_USB_CONFIGFS_UEVENT
 #include <linux/platform_device.h>
 #include <linux/kdev_t.h>
+#include <linux/idr.h>
 #include <linux/usb/ch9.h>
 
 #include "mtk_gadget.h"
@@ -26,18 +27,10 @@ extern int acc_ctrlrequest(struct usb_composite_dev *cdev,
 void acc_disconnect(void);
 #endif
 static struct class *android_class;
-static struct device *android_device;
-static int index;
-
-struct device *create_function_device(char *name)
-{
-	if (android_device && !IS_ERR(android_device))
-		return device_create(android_class, android_device,
-			MKDEV(0, index++), NULL, name);
-	else
-		return ERR_PTR(-EINVAL);
-}
-EXPORT_SYMBOL_GPL(create_function_device);
+static DEFINE_IDA(android_device_ids);
+static DEFINE_MUTEX(android_devices_lock);
+static LIST_HEAD(android_devices);
+static unsigned int index = 1;
 #endif
 
 int check_user_usb_string(const char *name,
@@ -99,8 +92,39 @@ struct gadget_info {
 	bool sw_connected;
 	struct work_struct work;
 	struct device *dev;
+	struct list_head android_node;
+	int android_id;
 #endif
 };
+
+#ifdef CONFIG_USB_CONFIGFS_UEVENT
+struct device *create_function_device(char *name)
+{
+	struct gadget_info *gi;
+	struct device *dev = ERR_PTR(-EINVAL);
+
+	mutex_lock(&android_devices_lock);
+	if (!list_empty(&android_devices) &&
+	    !list_is_singular(&android_devices)) {
+		dev = ERR_PTR(-EBUSY);
+	} else if (index > MINORMASK) {
+		dev = ERR_PTR(-ENOSPC);
+	} else {
+		gi = list_first_entry_or_null(&android_devices,
+					      struct gadget_info, android_node);
+		if (gi) {
+			dev = device_create(android_class, gi->dev,
+					    MKDEV(0, index), NULL, name);
+			if (!IS_ERR(dev))
+				index++;
+		}
+	}
+	mutex_unlock(&android_devices_lock);
+
+	return dev;
+}
+EXPORT_SYMBOL_GPL(create_function_device);
+#endif
 
 static inline struct gadget_info *to_gadget_info(struct config_item *item)
 {
@@ -635,6 +659,23 @@ static struct config_group *function_make(
 	*instance_name = '\0';
 	instance_name++;
 
+#ifdef CONFIG_USB_CONFIGFS_UEVENT
+	/* Legacy function devices cannot choose between Android parents. */
+	if (!strcmp(func_name, "mtp") || !strcmp(func_name, "ptp") ||
+	    !strcmp(func_name, "midi") || !strcmp(func_name, "audio_source")) {
+		int err = 0;
+
+		mutex_lock(&android_devices_lock);
+		if (!list_empty(&android_devices) &&
+		    !list_is_singular(&android_devices))
+			err = -EBUSY;
+		else if (index > MINORMASK)
+			err = -ENOSPC;
+		mutex_unlock(&android_devices_lock);
+		if (err)
+			return ERR_PTR(err);
+	}
+#endif
 	fi = usb_get_function_instance(func_name);
 	if (IS_ERR(fi))
 		return ERR_CAST(fi);
@@ -1498,15 +1539,13 @@ static void android_work(struct work_struct *data)
 	spin_unlock_irqrestore(&cdev->lock, flags);
 
 	if (status[0]) {
-		kobject_uevent_env(&android_device->kobj,
-					KOBJ_CHANGE, connected);
+		kobject_uevent_env(&gi->dev->kobj, KOBJ_CHANGE, connected);
 		pr_info("%s: sent uevent %s\n", __func__, connected[0]);
 		uevent_sent = true;
 	}
 
 	if (status[1]) {
-		kobject_uevent_env(&android_device->kobj,
-					KOBJ_CHANGE, configured);
+		kobject_uevent_env(&gi->dev->kobj, KOBJ_CHANGE, configured);
 		pr_info("%s: sent uevent %s\n", __func__, configured[0]);
 		uevent_sent = true;
 
@@ -1516,8 +1555,7 @@ static void android_work(struct work_struct *data)
 	}
 
 	if (status[2]) {
-		kobject_uevent_env(&android_device->kobj,
-					KOBJ_CHANGE, disconnected);
+		kobject_uevent_env(&gi->dev->kobj, KOBJ_CHANGE, disconnected);
 		pr_info("%s: sent uevent %s\n", __func__, disconnected[0]);
 		uevent_sent = true;
 	}
@@ -1652,9 +1690,14 @@ static int android_setup(struct usb_gadget *gadget,
 {
 	struct usb_composite_dev *cdev = get_gadget_data(gadget);
 	unsigned long flags;
-	struct gadget_info *gi = container_of(cdev, struct gadget_info, cdev);
+	struct gadget_info *gi;
 	int value = -EOPNOTSUPP;
 	struct usb_function_instance *fi;
+
+	if (!cdev)
+		return 0;
+
+	gi = container_of(cdev, struct gadget_info, cdev);
 
 	spin_lock_irqsave(&gi->spinlock, flags);
 	if (!cdev || gi->unbind) {
@@ -1666,7 +1709,8 @@ static int android_setup(struct usb_gadget *gadget,
 	spin_lock_irqsave(&cdev->lock, flags);
 	if (!gi->connected) {
 		gi->connected = 1;
-		schedule_work(&gi->work);
+		if (gi->dev)
+			schedule_work(&gi->work);
 	}
 	spin_unlock_irqrestore(&cdev->lock, flags);
 
@@ -1691,7 +1735,8 @@ static int android_setup(struct usb_gadget *gadget,
 	spin_lock_irqsave(&cdev->lock, flags);
 	if (c->bRequest == USB_REQ_SET_CONFIGURATION &&
 						cdev->config) {
-		schedule_work(&gi->work);
+		if (gi->dev)
+			schedule_work(&gi->work);
 	}
 	spin_unlock_irqrestore(&cdev->lock, flags);
 
@@ -1724,7 +1769,7 @@ static void android_disconnect(struct usb_gadget *gadget)
 	acc_disconnect();
 #endif
 	gi->connected = 0;
-	if (!gi->unbinding)
+	if (gi->dev && !gi->unbinding)
 		schedule_work(&gi->work);
 	composite_disconnect(gadget);
 }
@@ -1793,39 +1838,59 @@ static int android_device_create(struct gadget_info *gi)
 {
 	struct device_attribute **attrs;
 	struct device_attribute *attr;
+	int id, ret;
 
 	INIT_WORK(&gi->work, android_work);
-	android_device = device_create(android_class, NULL,
-				MKDEV(0, 0), NULL, "android0");
-	if (IS_ERR(android_device))
-		return PTR_ERR(android_device);
+	id = ida_alloc(&android_device_ids, GFP_KERNEL);
+	if (id < 0)
+		return id;
 
-	dev_set_drvdata(android_device, gi);
+	gi->dev = device_create(android_class, NULL, MKDEV(0, 0), gi,
+				"android%d", id);
+	if (IS_ERR(gi->dev)) {
+		ret = PTR_ERR(gi->dev);
+		goto free_id;
+	}
 
 	attrs = android_usb_attributes;
 	while ((attr = *attrs++)) {
-		int err;
-
-		err = device_create_file(android_device, attr);
-		if (err) {
-			device_destroy(android_device->class,
-				       android_device->devt);
-			return err;
-		}
+		ret = device_create_file(gi->dev, attr);
+		if (ret)
+			goto unregister_device;
 	}
 
+	gi->android_id = id;
+	mutex_lock(&android_devices_lock);
+	list_add_tail(&gi->android_node, &android_devices);
+	mutex_unlock(&android_devices_lock);
+
 	return 0;
+
+unregister_device:
+	device_unregister(gi->dev);
+free_id:
+	ida_free(&android_device_ids, id);
+	return ret;
 }
 
-static void android_device_destroy(void)
+static void android_device_destroy(struct gadget_info *gi)
 {
 	struct device_attribute **attrs;
 	struct device_attribute *attr;
 
+	if (!gi->dev)
+		return;
+
+	mutex_lock(&android_devices_lock);
+	list_del(&gi->android_node);
+	mutex_unlock(&android_devices_lock);
+
+	cancel_work_sync(&gi->work);
 	attrs = android_usb_attributes;
 	while ((attr = *attrs++))
-		device_remove_file(android_device, attr);
-	device_destroy(android_device->class, android_device->devt);
+		device_remove_file(gi->dev, attr);
+	device_unregister(gi->dev);
+	ida_free(&android_device_ids, gi->android_id);
 }
 #else
 static inline int android_device_create(struct gadget_info *gi)
@@ -1833,7 +1898,7 @@ static inline int android_device_create(struct gadget_info *gi)
 	return 0;
 }
 
-static inline void android_device_destroy(void)
+static inline void android_device_destroy(struct gadget_info *gi)
 {
 }
 #endif
@@ -1893,8 +1958,10 @@ static struct config_group *gadgets_make(
 		goto err;
 
 	/* FASTMETA change */
-	if (!meta_dt_get_mboot_params() && android_device_create(gi) < 0)
+	if (!meta_dt_get_mboot_params() && android_device_create(gi) < 0) {
+		kfree(gi->composite.gadget_driver.function);
 		goto err;
+	}
 
 	return &gi->group;
 
@@ -1905,8 +1972,10 @@ err:
 
 static void gadgets_drop(struct config_group *group, struct config_item *item)
 {
+	struct gadget_info *gi = to_gadget_info(item);
+
+	android_device_destroy(gi);
 	config_item_put(item);
-	android_device_destroy();
 }
 
 static struct configfs_group_operations gadgets_ops = {

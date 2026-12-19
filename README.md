@@ -8,11 +8,11 @@
 
 [English](#english) | [Русский](#русский)
 
-**Licensing.** [GPL-3.0-only](LICENSE) covers all original standalone NeoCore code owned by gimgiwer, regardless of language. Where gimgiwer owns all rights to a separable original contribution to the kernel, gimgiwer also offers that contribution separately under GPL-3.0-only.
+**Licensing.** Original standalone NeoCore code owned by gimgiwer, regardless of language, is licensed under the GNU General Public License v3.0 or later ([LICENSE](LICENSE)). Where gimgiwer owns all rights to a separable original contribution to the kernel, gimgiwer also offers that contribution separately under `GPL-3.0-or-later`. Alternative or commercial licensing terms are available upon request for portions owned by the project author. Please contact [gimgiwer](https://github.com/gimgiwer).
 
 The Linux kernel as a whole, including integrated changes, remains under [GPL-2.0-only with the Linux syscall exception](COPYING). KernelSU Next uses [GPLv3](KernelSU-Next/LICENSE) at the project level and [GPLv2](KernelSU-Next/kernel/LICENSE) for its kernel code. Specific file licenses and third-party notices remain in effect.
 
-**Лицензии.** [GPL-3.0-only](LICENSE) распространяется на весь самостоятельный оригинальный код NeoCore, права на который принадлежат gimgiwer, независимо от языка программирования. Отделимые оригинальные части изменений ядра, все права на которые принадлежат gimgiwer, также можно использовать отдельно по GPL-3.0-only.
+**Лицензии.** Самостоятельный оригинальный код NeoCore, права на который принадлежат gimgiwer, независимо от языка программирования распространяется под лицензией GNU General Public License v3.0 или более поздней версии ([LICENSE](LICENSE)). Отделимые оригинальные части изменений ядра, все права на которые принадлежат gimgiwer, также доступны отдельно по `GPL-3.0-or-later`. Для частей, принадлежащих автору проекта, по запросу доступны альтернативные или коммерческие условия лицензирования — свяжитесь с [gimgiwer](https://github.com/gimgiwer).
 
 Ядро Linux целиком, включая встроенные изменения, остаётся под [GPL-2.0-only с исключением для системных вызовов](COPYING). Для проекта KernelSU Next указана [GPLv3](KernelSU-Next/LICENSE), для его кода в ядре — [GPLv2](KernelSU-Next/kernel/LICENSE). Лицензии отдельных файлов и условия сторонних правообладателей сохраняют силу.
 

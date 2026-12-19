@@ -140,6 +140,12 @@ struct btf_param {
 	__u32	type;
 };
 
+/* BTF_KIND_FUNC stores linkage in the vlen field. */
+enum btf_func_linkage {
+	BTF_FUNC_STATIC = 0,
+	BTF_FUNC_GLOBAL = 1,
+};
+
 enum {
 	BTF_VAR_STATIC = 0,
 	BTF_VAR_GLOBAL_ALLOCATED,

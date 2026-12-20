@@ -341,7 +341,6 @@ static void mtk_dsc1_config(struct mtk_ddp_comp *comp,
 	unsigned int pic_group_width, slice_width, slice_height;
 	unsigned int pic_height_ext_num, slice_group_width;
 	unsigned int bit_per_pixel, chrunk_size, pad_num;
-	unsigned int init_delay_limit, init_delay_height_min;
 	unsigned int init_delay_height;
 	struct mtk_panel_dsc_params *dsc_params;
 
@@ -419,11 +418,6 @@ static void mtk_dsc1_config(struct mtk_ddp_comp *comp,
 		mtk_ddp_write_relaxed(comp,	chrunk_size * slice_height,
 			DISP_REG_DSC_BUF_SIZE + DISP_REG_DSC1_OFFSET, handle);
 
-		init_delay_limit =
-			((128 + (dsc_params->xmit_delay + 2) / 3) * 3 +
-			dsc_params->slice_width-1) / dsc_params->slice_width;
-		init_delay_height_min =
-			(init_delay_limit > 15) ? 15 : init_delay_limit;
 		if (!mtk_crtc_is_frame_trigger_mode(&(comp->mtk_crtc->base)))
 			init_delay_height = 1;
 		else
@@ -634,7 +628,6 @@ static void mtk_dsc_config(struct mtk_ddp_comp *comp,
 	unsigned int pic_group_width, slice_width, slice_height;
 	unsigned int pic_height_ext_num, slice_group_width;
 	unsigned int bit_per_pixel, chrunk_size, pad_num;
-	unsigned int init_delay_limit, init_delay_height_min;
 	unsigned int init_delay_height;
 	struct mtk_panel_dsc_params *dsc_params;
 
@@ -711,11 +704,6 @@ static void mtk_dsc_config(struct mtk_ddp_comp *comp,
 		mtk_ddp_write_relaxed(comp,	chrunk_size * slice_height,
 			DISP_REG_DSC_BUF_SIZE, handle);
 
-		init_delay_limit =
-			((128 + (dsc_params->xmit_delay + 2) / 3) * 3 +
-			dsc_params->slice_width-1) / dsc_params->slice_width;
-		init_delay_height_min =
-			(init_delay_limit > 15) ? 15 : init_delay_limit;
 		if (!mtk_crtc_is_frame_trigger_mode(&comp->mtk_crtc->base))
 			init_delay_height = 1;
 		else

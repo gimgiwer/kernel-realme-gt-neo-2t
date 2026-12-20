@@ -95,7 +95,9 @@ static atomic_t g_aal_eof_irq = ATOMIC_INIT(0);
 static atomic_t g_aal1_eof_irq = ATOMIC_INIT(0);
 static atomic_t g_aal_first_frame = ATOMIC_INIT(1);
 static atomic_t g_aal1_first_frame = ATOMIC_INIT(1);
+#ifdef CONFIG_MTK_DRE30_SUPPORT
 static struct workqueue_struct *aal_flip_wq;
+#endif
 static struct workqueue_struct *aal_refresh_wq;
 
 enum AAL_UPDATE_HIST {
@@ -2901,7 +2903,9 @@ static int mtk_disp_aal_probe(struct platform_device *pdev)
 		mtk_leds_register_notifier(&leds_init_notifier);
 #endif
 
+#ifdef CONFIG_MTK_DRE30_SUPPORT
 	aal_flip_wq = create_singlethread_workqueue("aal_flip_sram");
+#endif
 	INIT_WORK(&g_aal_data->aal_flip_task, mtk_crtc_user_cmd_work);
 
 	aal_refresh_wq = create_singlethread_workqueue("aal_refresh_trigger");

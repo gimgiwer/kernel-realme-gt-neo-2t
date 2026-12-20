@@ -70,7 +70,6 @@ static struct mm_qos_request vdec_lat0_wdma;
 static struct mm_qos_request vdec_lat0_rg_ctrl_dma;
 static struct mm_qos_request vdec_ufo_enc;
 #endif
-static struct ion_client *ion_vdec_client;
 
 void mtk_dec_init_ctx_pm(struct mtk_vcodec_ctx *ctx)
 {
@@ -130,7 +129,6 @@ int mtk_vcodec_init_dec_pm(struct mtk_vcodec_dev *mtkdev)
 	memset(pm->vdec_racing_info, 0, sizeof(pm->vdec_racing_info));
 	mutex_init(&pm->dec_racing_info_mutex);
 #endif
-	ion_vdec_client = NULL;
 
 	return ret;
 }

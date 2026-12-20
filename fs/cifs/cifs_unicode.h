@@ -133,9 +133,11 @@ static inline __le16 *
 UniStrcat(__le16 *ucs1, const __le16 *ucs2)
 {
 	__le16 *anchor = ucs1;	/* save a pointer to start of ucs1 */
+	const volatile __le16 *scan = ucs1;
 
-	while (*ucs1++) ;	/* To end of first string */
-	ucs1--;			/* Return to the null */
+	while (*scan)
+		scan++;			/* To end of first string */
+	ucs1 = (__le16 *)scan;	/* Return to the null */
 	while ((*ucs1++ = *ucs2++)) ;	/* copy string 2 over */
 	return anchor;
 }
@@ -194,9 +196,10 @@ UniStrcpy(wchar_t *ucs1, const wchar_t *ucs2)
 static inline size_t
 UniStrlen(const wchar_t *ucs1)
 {
+	const volatile wchar_t *p = ucs1;
 	int i = 0;
 
-	while (*ucs1++)
+	while (*p++)
 		i++;
 	return i;
 }

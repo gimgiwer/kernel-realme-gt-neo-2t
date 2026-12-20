@@ -151,7 +151,6 @@ static ssize_t oplus_display_get_brightness(struct kobject *kobj,
 static ssize_t oplus_display_set_brightness(struct kobject *kobj,
 		struct kobj_attribute *attr, const char *buf, size_t num)
 {
-	int ret = 0;
 	struct drm_crtc *crtc = NULL;
 	struct drm_device *ddev = get_drm_device();
 	unsigned int oplus_set_brightness = 0;
@@ -160,7 +159,7 @@ static ssize_t oplus_display_set_brightness(struct kobject *kobj,
 		return 0;
 	}
 
-	ret = kstrtouint(buf, 10, &oplus_set_brightness);
+	(void)kstrtouint(buf, 10, &oplus_set_brightness);
 
 	printk("%s %d\n", __func__, oplus_set_brightness);
 
@@ -207,7 +206,6 @@ static ssize_t oplus_display_get_hbm(struct kobject *kobj,
 static ssize_t oplus_display_set_hbm(struct kobject *kobj,
 		struct kobj_attribute *attr, const char *buf, size_t num)
 {
-	int ret = 0;
 	struct drm_crtc *crtc = NULL;
 	struct drm_device *ddev = get_drm_device();
 	unsigned int tmp = 0;
@@ -216,7 +214,7 @@ static ssize_t oplus_display_set_hbm(struct kobject *kobj,
 		return 0;
 	}
 
-	ret = kstrtouint(buf, 10, &tmp);
+	(void)kstrtouint(buf, 10, &tmp);
 
 	printk("%s, %d to be %d\n", __func__, hbm_mode, tmp);
 
@@ -955,9 +953,8 @@ static ssize_t silence_show(struct kobject *kobj,
 static ssize_t silence_store(struct kobject *kobj,
 		struct kobj_attribute *attr, const char *buf, size_t num)
 {
-	int ret = 0;
 	msleep(1000);
-	ret = kstrtoul(buf, 10, &silence_mode);
+	(void)kstrtoul(buf, 10, &silence_mode);
 	printk("%s silence_mode=%ld\n", __func__, silence_mode);
 	return num;
 }
@@ -1012,9 +1009,8 @@ static ssize_t oplus_display_get_ESD(struct kobject *kobj,
 static ssize_t oplus_display_set_ESD(struct kobject *kobj,
         struct kobj_attribute *attr, const char *buf, size_t num)
 {
-	int ret = 0;
 
-	ret = kstrtoul(buf, 10, &esd_mode);
+	(void)kstrtoul(buf, 10, &esd_mode);
 	printk("%s,esd mode is %d\n", __func__, esd_mode);
 	return num;
 }
@@ -1233,7 +1229,6 @@ static ssize_t oplus_display_get_CABC(struct kobject *kobj,
 static ssize_t oplus_display_set_CABC(struct kobject *kobj,
         struct kobj_attribute *attr, const char *buf, size_t num)
 {
-	int ret = 0;
 	struct drm_crtc *crtc = NULL;
 	struct drm_device *ddev = get_drm_device();
 	if (!ddev) {
@@ -1241,7 +1236,7 @@ static ssize_t oplus_display_set_CABC(struct kobject *kobj,
 		return 0;
 	}
 
-	ret = kstrtoul(buf, 10, &cabc_mode);
+	(void)kstrtoul(buf, 10, &cabc_mode);
 	cabc_true_mode = cabc_mode;
 	printk("%s,cabc mode is %d, cabc_back_flag is %d\n", __func__, cabc_mode, cabc_back_flag);
 	if(cabc_mode < 4)
@@ -1394,9 +1389,8 @@ static ssize_t oplus_set_aod_light_mode(struct kobject *kobj,
                 struct kobj_attribute *attr,
                 const char *buf, size_t count) {
         unsigned int temp_save = 0;
-        int ret = 0;
 
-        ret = kstrtouint(buf, 10, &temp_save);
+        (void)kstrtouint(buf, 10, &temp_save);
         if (oplus_mtk_drm_get_hbm_state()) {
                 printk(KERN_INFO "oplus_set_aod_light_mode = %d return on hbm\n", temp_save);
                 return count;
@@ -1428,14 +1422,13 @@ static ssize_t oplus_display_set_seed(struct kobject *kobj,
                 const char *buf, size_t count) {
 	struct drm_crtc *crtc = NULL;
 	unsigned int temp_save = 0;
-	int ret = 0;
 	struct drm_device *ddev = get_drm_device();
 	if (!ddev) {
 		printk(KERN_ERR "find ddev fail\n");
 		return 0;
 	}
 
-	ret = kstrtouint(buf, 10, &temp_save);
+	(void)kstrtouint(buf, 10, &temp_save);
 	printk(KERN_INFO "seed = %d\n", temp_save);
 	/* this debug cmd only for crtc0 */
 	crtc = list_first_entry(&(ddev)->mode_config.crtc_list,
@@ -1464,14 +1457,13 @@ static ssize_t oplus_display_set_osc(struct kobject *kobj,
                 const char *buf, size_t count) {
 	struct drm_crtc *crtc = NULL;
 	unsigned int temp_save = 0;
-	int ret = 0;
 	struct drm_device *ddev = get_drm_device();
 	if (!ddev) {
 		printk(KERN_ERR "find ddev fail\n");
 		return 0;
 	}
 
-	ret = kstrtouint(buf, 10, &temp_save);
+	(void)kstrtouint(buf, 10, &temp_save);
 	printk(KERN_INFO "osc mode = %d\n", temp_save);
 
 	crtc = list_first_entry(&(ddev)->mode_config.crtc_list,
@@ -1500,14 +1492,13 @@ static ssize_t oplus_display_set_mipi_hopping(struct kobject *kobj,
                 const char *buf, size_t count) {
 	struct drm_crtc *crtc = NULL;
 	unsigned int temp_save = 0;
-	int ret = 0;
 	struct drm_device *ddev = get_drm_device();
 	if (!ddev) {
 		printk(KERN_ERR "find ddev fail\n");
 		return 0;
 	}
 
-	ret = kstrtouint(buf, 10, &temp_save);
+	(void)kstrtouint(buf, 10, &temp_save);
 	printk(KERN_INFO "mipi_hopping_mode = %d\n", temp_save);
 
 	crtc = list_first_entry(&(ddev)->mode_config.crtc_list,

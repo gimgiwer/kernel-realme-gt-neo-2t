@@ -241,7 +241,6 @@ void __iomem *kp_base;
 static unsigned int kp_irqnr;
 struct input_dev *kpd_input_dev;
 static struct dentry *kpd_droot;
-static struct dentry *kpd_dklog;
 unsigned long call_status;
 static bool kpd_suspend;
 static unsigned int kp_irqnr;
@@ -855,7 +854,7 @@ static int mt_kpd_debugfs(void)
 	if (IS_ERR_OR_NULL(kpd_droot))
 		return PTR_ERR(kpd_droot);
 
-	kpd_dklog = debugfs_create_u32("debug", 0600, kpd_droot, &kpd_klog_en);
+	debugfs_create_u32("debug", 0600, kpd_droot, &kpd_klog_en);
 
 	return 0;
 }

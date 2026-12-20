@@ -376,8 +376,6 @@ static long fbconfig_ioctl(struct file *file, unsigned int cmd,
 	case MIPI_SET_TIMING:
 	{
 		struct MIPI_TIMING timing;
-		int ret = 0;
-
 		if (!(crtc->state->active))
 			return -EFAULT;
 		if (copy_from_user(&timing, (void __user *)argp,
@@ -386,7 +384,7 @@ static long fbconfig_ioctl(struct file *file, unsigned int cmd,
 				 __LINE__);
 			return -EFAULT;
 		}
-		ret = Panel_Master_mipi_set_timing_entry(crtc, timing);
+		(void)Panel_Master_mipi_set_timing_entry(crtc, timing);
 		break;
 	}
 	case FB_LAYER_GET_EN:

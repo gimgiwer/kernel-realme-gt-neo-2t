@@ -170,7 +170,6 @@ struct temp_job *remove_from_head(struct temp_job **job_list)
 
 #endif
 
-static struct ion_client *ion_venc_client;
 
 void mtk_venc_init_ctx_pm(struct mtk_vcodec_ctx *ctx)
 {
@@ -235,7 +234,6 @@ int mtk_vcodec_init_enc_pm(struct mtk_vcodec_dev *mtkdev)
 		ret = PTR_ERR(pm->clk_MT_CG_VENC1);
 	}
 #endif
-	ion_venc_client = NULL;
 
 	return ret;
 }
@@ -770,11 +768,10 @@ void mtk_venc_pmqos_end_frame(struct mtk_vcodec_ctx *ctx, int core_id)
 struct temp_job *mtk_venc_queue_job(struct mtk_vcodec_ctx *ctx, int core_id,
 				int job_cnt)
 {
-	int cnt = 0;
 	struct temp_job *job = new_job_from_info(ctx, core_id);
 
 	if (job != 0)
-		cnt = add_to_tail(&temp_venc_jobs[core_id], job);
+		(void)add_to_tail(&temp_venc_jobs[core_id], job);
 
 	return job;
 }

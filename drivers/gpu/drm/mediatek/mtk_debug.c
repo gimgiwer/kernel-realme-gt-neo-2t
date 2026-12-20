@@ -2101,7 +2101,7 @@ static void process_dbg_opt(const char *opt)
 		mtk_crtc_lcm_ATA(crtc);
 	} else if (strncmp(opt, "path_switch:", 11) == 0) {
 		struct drm_crtc *crtc;
-		int path_sel, ret;
+		int path_sel;
 
 		crtc = list_first_entry(&(drm_dev)->mode_config.crtc_list,
 					typeof(*crtc), head);
@@ -2110,7 +2110,7 @@ static void process_dbg_opt(const char *opt)
 			DDPPR_ERR("find crtc fail\n");
 			return;
 		}
-		ret = sscanf(opt, "path_switch:%d\n", &path_sel);
+		(void)sscanf(opt, "path_switch:%d\n", &path_sel);
 		mtk_crtc_path_switch(crtc, path_sel, 1);
 	} else if (strncmp(opt, "enable_idlemgr:", 15) == 0) {
 		char *p = (char *)opt + 15;

@@ -137,10 +137,10 @@ EXPORT_SYMBOL(mtk_vcodec_get_curr_ctx);
 
 struct vdec_fb *mtk_vcodec_get_fb(struct mtk_vcodec_ctx *ctx)
 {
-	struct vb2_buffer *dst_buf, *src_buf;
+	struct vb2_buffer *dst_buf;
 	struct vdec_fb *pfb;
 	struct mtk_video_dec_buf *dst_buf_info;
-	struct vb2_v4l2_buffer *dst_vb2_v4l2, *src_vb2_v4l2;
+	struct vb2_v4l2_buffer *dst_vb2_v4l2;
 	int i;
 
 	if (!ctx) {
@@ -148,9 +148,6 @@ struct vdec_fb *mtk_vcodec_get_fb(struct mtk_vcodec_ctx *ctx)
 		return NULL;
 	}
 
-	/* for getting timestamp*/
-	src_buf = v4l2_m2m_next_src_buf(ctx->m2m_ctx);
-	src_vb2_v4l2 = container_of(src_buf, struct vb2_v4l2_buffer, vb2_buf);
 
 	mtk_v4l2_debug_enter();
 	dst_buf = v4l2_m2m_next_dst_buf(ctx->m2m_ctx);

@@ -35,6 +35,7 @@ jobs:
     outputs:
       kernel: ${{ steps.filter.outputs.kernel }}
       companion: ${{ steps.filter.outputs.companion }}
+      tests: ${{ steps.filter.outputs.tests }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -74,6 +75,39 @@ jobs:
             companion:
               - 'userspace/module/**'
               - '.github/workflows/ci.yml'
+            tests:
+              - 'diagnostics/**'
+              - 'scripts/ci/rmx3357_stock/**'
+              - 'tools/testing/neocore/**'
+              - '.github/workflows/ci.yml'
+
+  python-tests:
+    name: Python Unit Tests
+    needs: detect-changes
+    if: needs.detect-changes.outputs.tests == 'true' || needs.detect-changes.outputs.kernel == 'true' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Python regression suites
+        run: |
+          set -euo pipefail
+          python3 -IB scripts/ci/rmx3357_stock/test_gate.py
+          python3 -B -m unittest diagnostics/test_collect.py
+          for suite in test_power_sync.py test_neocore_modprobe.py; do
+            python3 -IB - "$suite" <<'PY'
+          import sys
+          import unittest
+
+          name = sys.argv[1]
+          suite = unittest.TestLoader().discover("tools/testing/neocore", pattern=name)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or not result.testsRun or result.skipped:
+              raise SystemExit(f"{name}: failed, skipped or no tests")
+          PY
+          done
 
   build-kernel:
     name: AArch64 Kernel Build (${{ matrix.profile }})

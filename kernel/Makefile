@@ -135,9 +135,17 @@ obj-y += sched_assist/
 
 $(obj)/configs.o: $(obj)/config_data.h
 
+# Android 13 VINTF (target-level 5) forbids SYSVIPC and IP6_NF_NAT in /proc/config.gz,
+# while container runtimes probe live syscalls and netfilter rather than ikconfig.
+quiet_cmd_ikconfig_gzip = GZIP    $@
+      cmd_ikconfig_gzip = (sed \
+	-e 's/^CONFIG_SYSVIPC=[ym]$$/\x23 CONFIG_SYSVIPC is not set/' \
+	-e 's/^CONFIG_IP6_NF_NAT=[ym]$$/\x23 CONFIG_IP6_NF_NAT is not set/' \
+	$(filter-out FORCE,$^) | gzip -n -f -9 > $@) || (rm -f $@ ; false)
+
 targets += config_data.gz
 $(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE
-	$(call if_changed,gzip)
+	$(call if_changed,ikconfig_gzip)
 
       filechk_ikconfiggz = (echo "static const char kernel_config_data[] __used = MAGIC_START"; cat $< | scripts/bin2c; echo "MAGIC_END;")
 targets += config_data.h

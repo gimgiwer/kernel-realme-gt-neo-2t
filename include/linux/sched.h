@@ -1025,7 +1025,7 @@ struct task_struct {
 
 	struct nameidata		*nameidata;
 
-#ifdef CONFIG_SYSVIPC
+#if defined(CONFIG_SYSVIPC) && !defined(CONFIG_ARM64)
 	struct sysv_sem			sysvsem;
 	struct sysv_shm			sysvshm;
 #endif
@@ -1516,6 +1516,15 @@ struct task_struct {
 
 	/* CPU-specific state of this task: */
 	struct thread_struct		thread;
+
+#if defined(CONFIG_SYSVIPC) && defined(CONFIG_ARM64) && !defined(__GENKSYMS__)
+	/*
+	 * Keep stock task_struct field offsets (thread == 3168) and genksyms
+	 * CRCs for prebuilt vendor modules; thread_struct is fixed-size on arm64.
+	 */
+	struct sysv_sem			sysvsem;
+	struct sysv_shm			sysvshm;
+#endif
 
 	/*
 	 * WARNING: on x86, 'thread_struct' contains a variable-sized

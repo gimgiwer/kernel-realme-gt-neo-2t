@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(github.ref_type == 'tag' && '["release","development"]' || '["development"]') }}
+        profile: ["release", "development"]
     env:
       PROFILE: ${{ matrix.profile }}
     needs: detect-changes
@@ -265,7 +265,6 @@ jobs:
 
       - name: Verify packaged stock kernel and ten-module export contract
         id: stock
-        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           flags=()

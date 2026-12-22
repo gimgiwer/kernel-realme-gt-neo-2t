@@ -406,6 +406,7 @@ jobs:
       - name: Package Companion Module
         id: package
         env:
+          GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
           KERNEL_BUILD_RESULT: ${{ needs.build-kernel.result }}
@@ -438,31 +439,30 @@ jobs:
             exit 1
           fi
 
-          # The public feed describes the published ZIP, not the next build.
+          # Check against the currently published GitHub release directly (update.json is published as a release asset).
           set -o pipefail
           REPO=gimgiwer/kernel-realme-gt-neo-2t
           ZIP=rmx3357-neocore-companion.zip
           BASE_URL="https://github.com/$REPO/releases/download"
-          LIVE=userspace/module/update.json
-          LIVE_VERSION=$(jq -er '.version | strings' "$LIVE")
-          LIVE_CODE=$(jq -er '.versionCode | numbers' "$LIVE")
-          LIVE_URL="https://github.com/$REPO/releases/latest/download/$ZIP"
-          if [[ ! "$LIVE_VERSION" =~ ^v[0-9][0-9A-Za-z._-]*$ || ! "$LIVE_CODE" =~ ^[1-9][0-9]{0,9}$ ]] ||
-             ! jq -e --arg url "$LIVE_URL" '.zipUrl == $url' "$LIVE" >/dev/null; then
-            echo "::error::Invalid public companion manifest or unexpected latest URL"
+          AUTH=()
+          if [ -n "${GH_TOKEN:-}" ]; then
+            AUTH=(-H "Authorization: Bearer $GH_TOKEN")
+          fi
+          curl -fsS --retry 2 --max-time 45 "${AUTH[@]}" "https://api.github.com/repos/$REPO/releases/latest" -o out/latest_release.json
+          LIVE_VERSION=$(jq -er '.tag_name | strings' out/latest_release.json)
+          if [[ ! "$LIVE_VERSION" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]; then
+            echo "::error::Invalid latest release tag: $LIVE_VERSION"
             exit 1
           fi
-          # Consult the canonical repository; never fetch a URL supplied by a PR.
-          DIGEST=$(curl -fsS --retry 2 --max-time 45 "https://api.github.com/repos/$REPO/releases/latest" |
-            jq -er --arg tag "$LIVE_VERSION" --arg url "$BASE_URL/$LIVE_VERSION/$ZIP" '
-              select(.tag_name == $tag) | .assets[] |
-              select(.browser_download_url == $url) | .digest | strings | select(test("^sha256:[a-f0-9]{64}$"))')
-          curl -fsSL --retry 2 --max-time 90 "$LIVE_URL" -o out/published.zip
+          DIGEST=$(jq -er --arg url "$BASE_URL/$LIVE_VERSION/$ZIP" '
+            .assets[] | select(.browser_download_url == $url) | .digest | strings | select(test("^sha256:[a-f0-9]{64}$"))' out/latest_release.json)
+          curl -fsSL --retry 2 --max-time 90 "$BASE_URL/$LIVE_VERSION/$ZIP" -o out/published.zip
           printf '%s  out/published.zip\n' "${DIGEST#sha256:}" | sha256sum -c -
           unzip -p out/published.zip module.prop > out/published.prop
+          LIVE_CODE=$(sed -n 's/^versionCode=//p' out/published.prop)
           if [ "$LIVE_VERSION" != "$(sed -n 's/^version=//p' out/published.prop)" ] ||
-             [ "$LIVE_CODE" != "$(sed -n 's/^versionCode=//p' out/published.prop)" ]; then
-            echo "::error::Public feed does not match the published companion"
+             [[ ! "$LIVE_CODE" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::Published companion module.prop does not match latest release"
             exit 1
           fi
 
@@ -593,7 +593,10 @@ jobs:
           cp ../development/rmx3357-neocore-companion.zip rmx3357-neocore-companion-dev.zip
           cp ../development/rmx3357-neocore-modules.tar.gz rmx3357-neocore-modules-dev.tar.gz
           cp ../development/Image.gz Image-dev.gz
-          sha256sum -- *.img *.zip *.gz > SHA256SUMS.txt
+          unzip -p ../release/rmx3357-neocore-companion.zip update.json > update.json
+          jq -e --arg tag "$GITHUB_REF_NAME" --arg url "https://github.com/gimgiwer/kernel-realme-gt-neo-2t/releases/download/$GITHUB_REF_NAME/rmx3357-neocore-companion.zip" \
+            '.version == $tag and (.versionCode | numbers) and .zipUrl == $url' update.json >/dev/null
+          sha256sum -- *.img *.zip *.gz *.json > SHA256SUMS.txt
           sha256sum --strict -c SHA256SUMS.txt
 
       - name: Refuse existing releases and stale publication base
@@ -673,4 +676,5 @@ jobs:
             release_assets/rmx3357-neocore-companion-dev.zip
             release_assets/rmx3357-neocore-modules-dev.tar.gz
             release_assets/Image-dev.gz
+            release_assets/update.json
             release_assets/SHA256SUMS.txt

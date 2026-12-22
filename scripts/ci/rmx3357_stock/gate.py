@@ -194,22 +194,26 @@ def profile():
     return ids
 
 
-def check_exports(core, ids):
+def check_exports(core, ids, *, builtin_connectivity=False):
     matched = set()
     for name, (_crc, kind) in sorted(core.items()):
         key = sha(name.encode())[:16]
         group = ids.get(key)
         if not group:
             continue
-        require(group != "X", "stock peer export collision")
+        if not builtin_connectivity:
+            require(group != "X", "stock peer export collision")
         require(
             group != "P" or kind == "EXPORT_SYMBOL",
             "GPL-only export for proprietary import",
         )
         require(key not in matched, "stock selector collision")
         matched.add(key)
+    expected = (
+        set(ids) if builtin_connectivity else {k for k, v in ids.items() if v != "X"}
+    )
     require(
-        matched == {k for k, v in ids.items() if v != "X"},
+        matched == expected,
         "missing required stock export",
     )
 
@@ -254,7 +258,7 @@ def check_module_order(out, prefix, actual):
     )
 
 
-def kernel(out, *, release=False):
+def kernel(out, *, release=False, builtin_connectivity=False):
     receipt = manifest(out, release=release)
     image = image_bytes(kernels(out, release=release))
     off = offsets(out / "System.map")
@@ -271,7 +275,7 @@ def kernel(out, *, release=False):
     )
     core = exports(image, off)
     crosscheck(core, out / "Module.symvers")
-    check_exports(core, profile())
+    check_exports(core, profile(), builtin_connectivity=builtin_connectivity)
     stage = out / "modules_stage"
     actual = {}
     prefix = "lib/modules/" + magic.split()[0].decode("ascii") + "/"
@@ -380,10 +384,21 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--companion-for", metavar="MANIFEST_SHA256")
     parser.add_argument("--release", action="store_true", help="require Enforcing only")
+    parser.add_argument(
+        "--builtin-connectivity",
+        action="store_true",
+        help="require all 97 connectivity peer exports in vmlinux instead of forbidding them",
+    )
     args = parser.parse_args()
     try:
         if args.companion_for is None:
-            print(kernel(args.out, release=args.release))
+            print(
+                kernel(
+                    args.out,
+                    release=args.release,
+                    builtin_connectivity=args.builtin_connectivity,
+                )
+            )
         else:
             print(companion(args.out, args.companion_for, release=args.release))
     except (

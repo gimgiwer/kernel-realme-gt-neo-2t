@@ -274,6 +274,9 @@ jobs:
           else
             grep -qx CONFIG_SECURITY_SELINUX_DEVELOP=y out/.config
           fi
+          if grep -qx CONFIG_WLAN_DRV_BUILD_IN=y out/.config; then
+            flags+=(--builtin-connectivity)
+          fi
           digest=$(python3 -IB scripts/ci/rmx3357_stock/gate.py out "${flags[@]}")
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           printf '%s_manifest=%s\ncommit=%s\n' "$PROFILE" "$digest" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"

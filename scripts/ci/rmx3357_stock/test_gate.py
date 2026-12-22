@@ -345,6 +345,20 @@ class Stock(unittest.TestCase):
                     {key: group},
                 )
 
+    def test_builtin_connectivity_requires_all_peer_exports(self):
+        ids = {g.sha(b"req")[:16]: "K", g.sha(b"conn")[:16]: "X"}
+        g.check_exports(
+            {"req": (1, "EXPORT_SYMBOL_GPL"), "conn": (2, "EXPORT_SYMBOL_GPL")},
+            ids,
+            builtin_connectivity=True,
+        )
+        with self.assertRaisesRegex(ValueError, "missing required"):
+            g.check_exports(
+                {"req": (1, "EXPORT_SYMBOL_GPL")},
+                ids,
+                builtin_connectivity=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

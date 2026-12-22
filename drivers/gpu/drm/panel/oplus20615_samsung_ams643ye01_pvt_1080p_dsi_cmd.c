@@ -138,6 +138,8 @@ struct lcm {
 
 	bool prepared;
 	bool enabled;
+	bool panel_inited;
+	unsigned int cur_mode;
 
 	int error;
 
@@ -297,6 +299,31 @@ static struct LCM_setting_table lcm_seed_setting[] = {
         {REGFLAG_CMD,22,{0x62, 0xE0, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF}},
         {REGFLAG_CMD,3,{0xF0, 0xA5, 0xA5}},
         {REGFLAG_END_OF_TABLE, 0x00, {}}
+};
+
+static struct LCM_setting_table lcm_switch_60hz_table[] = {
+	{REGFLAG_CMD, 3, {0xF0, 0x5A, 0x5A}},
+	{REGFLAG_CMD, 3, {0x60, 0x00, 0x00}},
+	{REGFLAG_CMD, 2, {0xF7, 0x0F}},
+	{REGFLAG_CMD, 3, {0xF0, 0xA5, 0xA5}},
+	{REGFLAG_END_OF_TABLE, 0x00, {}}
+};
+
+static struct LCM_setting_table lcm_switch_120hz_table[] = {
+	{REGFLAG_CMD, 3, {0xF0, 0x5A, 0x5A}},
+	{REGFLAG_CMD, 3, {0x60, 0x08, 0x00}},
+	{REGFLAG_CMD, 2, {0xF7, 0x0F}},
+	{REGFLAG_CMD, 3, {0xF0, 0xA5, 0xA5}},
+	{REGFLAG_END_OF_TABLE, 0x00, {}}
+};
+
+static struct LCM_setting_table lcm_warm_aod_on[] = {
+	{REGFLAG_CMD, 3, {0xF0, 0x5A, 0x5A}},
+	{REGFLAG_CMD, 2, {0x91, 0x01}},
+	{REGFLAG_CMD, 2, {0x53, 0x24}},
+	{REGFLAG_CMD, 2, {0xBB, 0x1D}},
+	{REGFLAG_CMD, 3, {0xF0, 0xA5, 0xA5}},
+	{REGFLAG_END_OF_TABLE, 0x00, {}}
 };
 
 static struct LCM_setting_table lcm_setbrightness_normal[] = {
@@ -648,6 +675,8 @@ static void lcm_panel_init(struct lcm *ctx)
 	/* acl setting */
 	lcm_dcs_write_seq_static(ctx, 0x55, 0x00);
 	lcm_dcs_write_seq_static(ctx, 0x29);
+	ctx->panel_inited = true;
+	ctx->cur_mode = 0;
 	oplus_lcm_display_on = 1;
 }
 
@@ -689,6 +718,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 	ctx->prepared = false;
+	ctx->panel_inited = false;
 #if defined(CONFIG_RT5081_PMU_DSV) || defined(CONFIG_MT6370_PMU_DSV)
 	lcm_panel_bias_disable();
 #endif
@@ -973,6 +1003,7 @@ static void mode_switch_60_to_120(struct drm_panel *panel,
         lcm_dcs_write_seq_static(ctx, 0x60, 0x08, 0x00);
 	lcm_dcs_write_seq_static(ctx, 0xF7, 0x0F);
         lcm_dcs_write_seq_static(ctx, 0xF0, 0xA5, 0xA5);
+        ctx->cur_mode = 1;
     }
 }
 
@@ -989,6 +1020,7 @@ static void mode_switch_120_to_60(struct drm_panel *panel,
                 lcm_dcs_write_seq_static(ctx, 0x60, 0x00, 0x00);
 		lcm_dcs_write_seq_static(ctx, 0xF7, 0x0F);
                 lcm_dcs_write_seq_static(ctx, 0xF0, 0xA5, 0xA5);
+                ctx->cur_mode = 0;
 		usleep_range(26*1000, 27*1000);
         }
 }
@@ -1059,9 +1091,27 @@ static unsigned long panel_doze_get_mode_flags(struct drm_panel *panel, int doze
 	return 0;
 }*/
 
+static void lcm_send_table_cb(void *dsi, dcs_write_gce cb, void *handle,
+			      const struct LCM_setting_table *tbl, unsigned int len)
+{
+	unsigned int i;
+
+	for (i = 0; i < len; i++) {
+		switch (tbl[i].cmd) {
+		case REGFLAG_DELAY:
+		case REGFLAG_UDELAY:
+		case REGFLAG_END_OF_TABLE:
+			break;
+		default:
+			cb(dsi, handle, tbl[i].para_list, tbl[i].count);
+			break;
+		}
+	}
+}
+
 static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce cb, void *handle)
 {
-	//struct lcm *ctx = panel_to_lcm(panel);
+	struct lcm *ctx = panel_to_lcm(panel);
 	unsigned int i=0;
 #ifdef OPLUS_BUG_STABILITY
 	pr_err("debug for lcm\n");
@@ -1078,7 +1128,7 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 		msleep(17);
 		lcm_dcs_write_seq_static(local_lcm_ctx, 0x29);
 */
-		goto doze_disable_end;
+		goto doze_disable_restore_mode;
 	}
 
 	/* Switch back to VDO mode */
@@ -1104,7 +1154,12 @@ static int panel_doze_disable(struct drm_panel *panel, void *dsi, dcs_write_gce 
 		}
 	}
 
-doze_disable_end:
+doze_disable_restore_mode:
+	/* Keep DDIC refresh rate synced with DRM when resuming from AOD. */
+	if (ctx && ctx->cur_mode == 1)
+		lcm_send_table_cb(dsi, cb, handle, lcm_switch_120hz_table,
+				  ARRAY_SIZE(lcm_switch_120hz_table));
+
 	if (!oplus_lcm_display_on) {
 		pr_err("lcm aod don't finish turn on display");
 	} else {
@@ -1116,10 +1171,28 @@ doze_disable_end:
 
 static int panel_doze_enable(struct drm_panel *panel, void *dsi, dcs_write_gce cb, void *handle)
 {
+	struct lcm *ctx = panel_to_lcm(panel);
 	unsigned int i=0;
 #ifdef OPLUS_BUG_STABILITY
 	pr_err("debug for lcm\n");
 #endif
+
+	if (ctx && ctx->panel_inited) {
+		if (ctx->cur_mode == 1)
+			lcm_send_table_cb(dsi, cb, handle, lcm_switch_60hz_table,
+					  ARRAY_SIZE(lcm_switch_60hz_table));
+		if (oplus_dc_alpha != 0) {
+			lcm_send_table_cb(dsi, cb, handle, lcm_seed_setting,
+					  ARRAY_SIZE(lcm_seed_setting));
+			oplus_dc_alpha = 0;
+		}
+		lcm_send_table_cb(dsi, cb, handle, lcm_warm_aod_on,
+				  ARRAY_SIZE(lcm_warm_aod_on));
+		flag_hbm = 0;
+		oplus_lcm_display_on = 1;
+		pr_info("panel_doze_enable: warm ON->DOZE (cur_mode=%u)\n", ctx->cur_mode);
+		return 0;
+	}
 
 	for (i = 0; i < (sizeof(lcm_normal_to_aod_sam) / sizeof(struct LCM_setting_table)); i++) {
 		unsigned cmd;
@@ -1143,6 +1216,10 @@ static int panel_doze_enable(struct drm_panel *panel, void *dsi, dcs_write_gce c
 		}
 	}
 
+	if (ctx) {
+		ctx->panel_inited = true;
+		ctx->cur_mode = 0;
+	}
 	oplus_lcm_display_on = 0;
 	return 0;
 }
@@ -1476,6 +1553,8 @@ static int lcm_panel_poweron(struct drm_panel *panel)
 	if (ctx->prepared)
 		return 0;
 
+	ctx->panel_inited = false;
+
 #ifdef OPLUS_BUG_STABILITY
 	pr_err("debug for lcm\n");
 #endif
@@ -1510,6 +1589,8 @@ static int lcm_panel_poweroff(struct drm_panel *panel)
 
 	if (ctx->prepared)
 		return 0;
+
+	ctx->panel_inited = false;
 
 #ifdef OPLUS_BUG_STABILITY
 	pr_err("debug for samsung lcm ctx->prepared %d \n", ctx->prepared);
@@ -1550,6 +1631,8 @@ static int lcm_panel_disp_off(void *dsi, dcs_write_gce cb, void *handle)
 	cb(dsi, handle, &cmd, 1);
 	msleep(120);
 
+	if (local_lcm_ctx)
+		local_lcm_ctx->panel_inited = false;
 	oplus_lcm_display_on = 0;
 	return 0;
 }
@@ -1881,6 +1964,8 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	}
 	devm_gpiod_put(dev, ctx->reset_gpio);
 	ctx->prepared = true;
+	ctx->panel_inited = true;
+	ctx->cur_mode = 0;
 	ctx->enabled = true;
 
 	drm_panel_init(&ctx->panel);

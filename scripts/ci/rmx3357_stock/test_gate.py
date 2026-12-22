@@ -108,10 +108,7 @@ class Stock(unittest.TestCase):
         pins = {"STOCK_SHA": g.sha(b"fixture rollback"), "MIB": 1024, "PROFILES": roles}
         if profile:
             ids = {g.sha(b"module_layout")[:16]: "P", g.sha(b"second")[:16]: "K"}
-            pins.update(
-                profile=lambda: ids,
-                CRC_SHA=g.sha(b"module_layout 00000001\nsecond 00000002\n"),
-            )
+            pins.update(profile=lambda: ids)
         self.pin(**pins)
         return self.checks()
 
@@ -163,10 +160,9 @@ class Stock(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing required"):
             g.kernel(self.out)
 
-    def test_wrong_crc_even_if_map_and_manifest_agree(self):
-        self.stage(crc=99)
-        with self.assertRaisesRegex(ValueError, "CRC mismatch"):
-            g.kernel(self.out)
+    def test_changed_crc_accepted_when_image_and_sidecar_agree(self):
+        receipt = self.stage(crc=99)
+        self.assertEqual(g.kernel(self.out), receipt)
 
     def test_stale_sidecar(self):
         self.stage(sidecar=99)
@@ -344,10 +340,9 @@ class Stock(unittest.TestCase):
         key = g.sha(b"x")[:16]
         for group in ("X", "P"):
             with self.assertRaises(ValueError):
-                g.check_crc(
+                g.check_exports(
                     {"x": (1, "EXPORT_SYMBOL_GPL")},
                     {key: group},
-                    g.sha(b"x 00000001\n"),
                 )
 
 

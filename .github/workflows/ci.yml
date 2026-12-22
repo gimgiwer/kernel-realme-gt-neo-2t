@@ -263,7 +263,7 @@ jobs:
         run: |
           ccache -s
 
-      - name: Verify packaged stock kernel and ten-module CRC contract
+      - name: Verify packaged stock kernel and ten-module export contract
         id: stock
         if: github.ref_type == 'tag'
         run: |

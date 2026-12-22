@@ -1446,6 +1446,21 @@ static char *cgroup_file_name(struct cgroup *cgrp, const struct cftype *cft,
 	return buf;
 }
 
+static bool cgroup_noprefix_link_name(struct cgroup *cgrp,
+				      const struct cftype *cft, char *buf)
+{
+	struct cgroup_subsys *ss = cft->ss;
+
+	if (!ss || !(cgrp->root->flags & CGRP_ROOT_NOPREFIX) ||
+	    (cft->flags & CFTYPE_NO_PREFIX))
+		return false;
+
+	snprintf(buf, CGROUP_FILE_NAME_MAX, "%s.%s",
+		 cgroup_on_dfl(cgrp) ? ss->name : ss->legacy_name,
+		 cft->name);
+	return true;
+}
+
 /**
  * cgroup_file_mode - deduce file mode of a control file
  * @cft: the control file in question
@@ -1604,6 +1619,8 @@ static void cgroup_rm_file(struct cgroup *cgrp, const struct cftype *cft)
 	}
 
 	kernfs_remove_by_name(cgrp->kn, cgroup_file_name(cgrp, cft, name));
+	if (cgroup_noprefix_link_name(cgrp, cft, name))
+		kernfs_remove_by_name(cgrp->kn, name);
 }
 
 /**
@@ -3745,6 +3762,15 @@ static int cgroup_add_file(struct cgroup_subsys_state *css, struct cgroup *cgrp,
 	if (ret) {
 		kernfs_remove(kn);
 		return ret;
+	}
+
+	if (cgroup_noprefix_link_name(cgrp, cft, name)) {
+		struct kernfs_node *link = kernfs_create_link(cgrp->kn, name, kn);
+
+		if (IS_ERR(link)) {
+			kernfs_remove(kn);
+			return PTR_ERR(link);
+		}
 	}
 
 	if (cft->file_offset) {

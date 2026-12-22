@@ -665,16 +665,33 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: false
+          body: |
+            Changelog: [🇺🇸 English](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/blob/${{ github.ref_name }}/CHANGELOG.md) | [🇷🇺 Русский](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/blob/${{ github.ref_name }}/CHANGELOG-ru.md) | [🇨🇳 中文](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/blob/${{ github.ref_name }}/CHANGELOG-zh.md) | [🇮🇩 Bahasa Indonesia](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/blob/${{ github.ref_name }}/CHANGELOG-id.md)
+
+            | File | 🇺🇸 English | 🇷🇺 Русский | 🇨🇳 中文 | 🇮🇩 Bahasa Indonesia |
+            | :--- | :--- | :--- | :--- | :--- |
+            | `boot-rmx3357-neocore-dev-permissive.img` | Test kernel for custom ROMs / debugging (SELinux Permissive) | Тестовое ядро для кастомов и отладки (SELinux Permissive) | 测试版内核，用于第三方 ROM / 调试（SELinux Permissive） | Kernel uji untuk custom ROM / debugging (SELinux Permissive) |
+            | `boot-rmx3357-neocore-dev.img` | Test kernel with normal security (SELinux Enforcing) | Тестовое ядро с обычной защитой (SELinux Enforcing) | 测试版内核（常规安全模式，SELinux Enforcing） | Kernel uji dengan keamanan normal (SELinux Enforcing) |
+            | `boot-rmx3357-neocore.img` | **Main kernel for stock ColorOS / realme UI (flash this)** | **Основное ядро для стока ColorOS / realme UI (качать это)** | **原厂 ColorOS / realme UI 主内核（刷这个）** | **Kernel utama untuk ColorOS / realme UI bawaan (unduh ini)** |
+            | `boot-rmx3357-stock-500.img` | Original stock kernel (to roll back if needed) | Заводское ядро (для отката, если нужно) | 原厂内核（出问题时回滚用） | Kernel bawaan pabrik (untuk kembali ke stok) |
+            | `Image-dev.gz` | Raw test kernel image (for developers) | Голый файл тестового ядра (для разработчиков) | 测试版内核原始镜像（开发者用） | Berkas kernel uji mentah (untuk developer) |
+            | `Image.gz` | Raw main kernel image (for developers / AnyKernel3) | Голый файл основного ядра (для разработчиков / AnyKernel3) | 主内核原始镜像（开发者 / AnyKernel3 用） | Berkas kernel utama mentah (untuk developer / AnyKernel3) |
+            | `rmx3357-neocore-companion-dev.zip` | Add-on module for the test kernels (`-dev`) | Модуль-компаньон для тестовых ядер (`-dev`) | 测试版内核（`-dev`）配套模块 | Modul pendamping untuk kernel uji (`-dev`) |
+            | `rmx3357-neocore-companion.zip` | **Main add-on module for stock kernel (install in Manager)** | **Основной модуль-компаньон (ставить в менеджере)** | **主内核配套模块（在管理器中刷入）** | **Modul pendamping utama (pasang lewat Manager)** |
+            | `rmx3357-neocore-modules-dev.tar.gz` | Extra drivers for test kernel (already inside `-dev.zip`) | Доп. драйверы для тестового ядра (уже внутри `-dev.zip`) | 测试版附加驱动（已包含在 `-dev.zip` 中） | Driver tambahan kernel uji (sudah ada di dalam `-dev.zip`) |
+            | `rmx3357-neocore-modules.tar.gz` | Extra drivers for main kernel (already inside companion zip) | Доп. драйверы для основного ядра (уже внутри компаньона) | 主内核附加驱动（已包含在配套模块中） | Driver tambahan kernel utama (sudah ada di dalam modul) |
+            | `update.json` | Auto-update file (do not download manually) | Файл автообновления (вручную качать не нужно) | 自动更新清单（无需手动下载） | Berkas pembaruan otomatis (tidak perlu diunduh manual) |
+            | `SHA256SUMS.txt` | Checksums to verify downloaded files | Контрольные суммы для проверки файлов | 用于校验文件完整性的哈希值 | Checksum untuk memverifikasi berkas |
           files: |
+            release_assets/boot-rmx3357-neocore-dev-permissive.img
+            release_assets/boot-rmx3357-neocore-dev.img
             release_assets/boot-rmx3357-neocore.img
             release_assets/boot-rmx3357-stock-500.img
-            release_assets/rmx3357-neocore-companion.zip
-            release_assets/rmx3357-neocore-modules.tar.gz
-            release_assets/Image.gz
-            release_assets/boot-rmx3357-neocore-dev.img
-            release_assets/boot-rmx3357-neocore-dev-permissive.img
-            release_assets/rmx3357-neocore-companion-dev.zip
-            release_assets/rmx3357-neocore-modules-dev.tar.gz
             release_assets/Image-dev.gz
+            release_assets/Image.gz
+            release_assets/rmx3357-neocore-companion-dev.zip
+            release_assets/rmx3357-neocore-companion.zip
+            release_assets/rmx3357-neocore-modules-dev.tar.gz
+            release_assets/rmx3357-neocore-modules.tar.gz
             release_assets/update.json
             release_assets/SHA256SUMS.txt

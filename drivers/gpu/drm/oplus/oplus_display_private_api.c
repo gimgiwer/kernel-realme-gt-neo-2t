@@ -1438,8 +1438,8 @@ static ssize_t oplus_display_set_seed(struct kobject *kobj,
 		return 0;
 	}
 
+	WRITE_ONCE(seed_mode, temp_save);
 	oplus_mtk_drm_setseed(crtc, temp_save);
-	seed_mode = temp_save;
 
 	return count;
 }

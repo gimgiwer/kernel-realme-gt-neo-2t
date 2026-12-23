@@ -1123,6 +1123,8 @@ mtk_ovl_map_lcm_color_mode(enum mtk_drm_color_mode cm)
 	return ds;
 }
 
+extern unsigned long seed_mode;
+
 static int mtk_ovl_color_manage(struct mtk_ddp_comp *comp, unsigned int idx,
 				struct mtk_plane_state *state,
 				struct cmdq_pkt *handle)
@@ -1163,6 +1165,19 @@ static int mtk_ovl_color_manage(struct mtk_ddp_comp *comp, unsigned int idx,
 	lcm_ds = mtk_ovl_map_lcm_color_mode(lcm_cm);
 	plane_ds =
 		(enum mtk_drm_dataspace)pending->prop_val[PLANE_PROP_DATASPACE];
+
+	/*
+	 * On panels without DDIC .set_seed (e.g. RMX3357 AMS643YE01 PVT),
+	 * OPlus ColorMode writes seed_mode=101 (Natural/sRGB) or 102 (Vivid/P3).
+	 * Keep hardware sRGB->DCI-P3 CSC active only in Natural (101) so sRGB
+	 * layers are calibrated while P3 layers bypass CSC. In Vivid (!=101),
+	 * bypass sRGB->DCI-P3 so sRGB UI/apps use the full native P3 gamut while
+	 * preserving linear->gamma transfer and untouched DCI-P3 passthrough.
+	 */
+	if (lcm_ds == MTK_DRM_DATASPACE_DISPLAY_P3 &&
+	    READ_ONCE(seed_mode) != 101UL &&
+	    mtk_ovl_map_cs(plane_ds) == OVL_SRGB)
+		lcm_ds = MTK_DRM_DATASPACE_V0_SRGB;
 
 	DDPDBG("%s+ idx:%d ds:0x%08x->0x%08x\n", __func__, idx, plane_ds,
 	       lcm_ds);

@@ -441,8 +441,8 @@ int oplus_display_panel_set_seed(void *buf)
 		printk(KERN_ERR "find crtc fail\n");
 		return -1;
 	}
+	WRITE_ONCE(seed_mode, *seed_mode_tmp);
 	oplus_mtk_drm_setseed(crtc, *seed_mode_tmp);
-	seed_mode = (*seed_mode_tmp);
 
 	return 0;
 }

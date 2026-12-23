@@ -2169,6 +2169,27 @@ out:
 
 static KOBJ_ATTR_RW(set_render_no_ctrl);
 
+static ssize_t set_ui_ctrl_show(struct kobject *kobj,
+		struct kobj_attribute *attr,
+		char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "0\n");
+}
+
+static ssize_t set_ui_ctrl_store(struct kobject *kobj,
+		struct kobj_attribute *attr,
+		const char *buf, size_t count)
+{
+	int pid;
+
+	if (kstrtoint(buf, 10, &pid) != 0)
+		return -EINVAL;
+
+	return count;
+}
+
+static KOBJ_ATTR_RW(set_ui_ctrl);
+
 static ssize_t set_render_max_fps_show(struct kobject *kobj,
 		struct kobj_attribute *attr,
 		char *buf)
@@ -2873,6 +2894,8 @@ int mtk_fstb_init(void)
 		fpsgo_sysfs_create_file(fstb_kobj,
 				&kobj_attr_set_render_no_ctrl);
 		fpsgo_sysfs_create_file(fstb_kobj,
+				&kobj_attr_set_ui_ctrl);
+		fpsgo_sysfs_create_file(fstb_kobj,
 				&kobj_attr_adopt_low_fps);
 	}
 
@@ -2933,6 +2956,8 @@ int __exit mtk_fstb_exit(void)
 			&kobj_attr_set_render_max_fps);
 	fpsgo_sysfs_remove_file(fstb_kobj,
 			&kobj_attr_set_render_no_ctrl);
+	fpsgo_sysfs_remove_file(fstb_kobj,
+			&kobj_attr_set_ui_ctrl);
 	fpsgo_sysfs_remove_file(fstb_kobj,
 			&kobj_attr_adopt_low_fps);
 

@@ -45,10 +45,8 @@ int hans_report(enum message_type type, int caller_pid, int caller_uid, int targ
 	struct sk_buff *skb = NULL;
 	struct nlmsghdr *nlh = NULL;
 
-	if (atomic_read(&hans_deamon_port) == -1) {
-		pr_err("%s: hans_deamon_port invalid!\n", __func__);
-                return HANS_ERROR;
-	}
+	if (atomic_read(&hans_deamon_port) == -1)
+		return HANS_NOERROR;
 
 	if (sock_handle == NULL) {
 		pr_err("%s: sock_handle invalid!\n", __func__);

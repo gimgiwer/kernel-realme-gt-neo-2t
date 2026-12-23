@@ -158,7 +158,7 @@ int update_userlimit_cpu_freq(int kicker, int num_cluster
 #endif
 			if (final_freq[j].min > final_freq[j].max &&
 					final_freq[j].max != -1)
-				final_freq[j].max = final_freq[j].min;
+				final_freq[j].min = final_freq[j].max;
 		}
 	}
 

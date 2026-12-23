@@ -893,6 +893,7 @@ static struct mtk_panel_params ext_params = {
 	.vendor = "AMS644VA04_MTK04_20615",
 	.manufacture = "samsung1024",
 	.dsc_output_fhd = true,
+	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
 	.oplus_bypass_color_flag = true,
 };
 
@@ -971,6 +972,7 @@ static struct mtk_panel_params ext_params_120hz = {
 	.vendor = "AMS644VA04_MTK04_20615",
         .manufacture = "samsung1024",
 	.dsc_output_fhd = true,
+	.lcm_color_mode = MTK_DRM_COLOR_MODE_DISPLAY_P3,
 	.oplus_bypass_color_flag = true,
 };
 static int mtk_panel_ext_param_set(struct drm_panel *panel,

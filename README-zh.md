@@ -195,3 +195,5 @@ Realme 将公开内核基础标记为 OS 13.0.0。NeoCore 将其适配至 `RMX33
 采用 GNU General Public License v3.0 或更高版本许可。如需针对项目作者拥有权利的部分获得替代或商业许可，请联系 [gimgiwer](https://github.com/gimgiwer)。
 
 归 gimgiwer 所有的 NeoCore 独立原创代码（无论使用何种编程语言）以及 gimgiwer 拥有完整权利的可分离原创内核贡献均适用 [LICENSE](LICENSE)（`GPL-3.0-or-later`）。包含集成更改在内的 Linux 内核整体继续遵循 [GPL-2.0-only（含 Linux 系统调用例外）](COPYING)。KernelSU-Next 项目整体使用 [GPLv3](KernelSU-Next/LICENSE)，其内核代码使用 [GPLv2](KernelSU-Next/kernel/LICENSE)。各文件的具体许可及第三方声明依然有效。贡献条款见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+依据 GPL-3.0-or-later 第 7(c) 与 7(e) 条，`NeoCore`、`NeoCore Companion` 名称、官方发布文件名（`boot-rmx3357-neocore*.img`、`rmx3357-neocore-*.zip`、`rmx3357-neocore-*.tar.gz`）以及配套模块 ID（`rmx3357_neocore_companion`）仅限本仓库官方构建使用。修改版构建与分支（fork）必须使用独立名称、文件名、模块 `id` 及 `updateJson` 地址；允许如实注明“基于 NeoCore”（based on NeoCore）。

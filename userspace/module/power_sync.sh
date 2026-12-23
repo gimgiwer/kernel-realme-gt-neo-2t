@@ -32,7 +32,7 @@ read_flag() {
 }
 
 node_is() {
-    [ -r "$1" ] && { IFS= read -r _value < "$1"; } 2>/dev/null && [ "$_value" = "$2" ]
+    [ -r "$1" ] && _value=$(cat "$1" 2>/dev/null) && [ "$_value" = "$2" ]
 }
 
 set_margin() {

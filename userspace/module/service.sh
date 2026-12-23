@@ -31,7 +31,7 @@ esac
         seed_ged_margin() {
             profile_node=/proc/sys/kernel/sched_power_profile
             if [ -e "$profile_node" ]; then
-                IFS= read -r active_profile < "$profile_node" || return 1
+                active_profile=$(cat "$profile_node" 2>/dev/null) || return 1
                 case "$active_profile" in
                     2 | 3) ;;
                     *) return 0 ;;

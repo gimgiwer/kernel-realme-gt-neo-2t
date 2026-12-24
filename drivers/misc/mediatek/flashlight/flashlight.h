@@ -104,6 +104,8 @@ struct flashlight_user_arg {
 #define FLASH_IOC_GET_MAX_TORCH_DUTY       _IOWR(FLASHLIGHT_MAGIC, 230, int)
 #define FLASH_IOC_GET_DUTY_CURRENT         _IOWR(FLASHLIGHT_MAGIC, 235, int)
 #define FLASH_IOC_GET_HW_TIMEOUT           _IOWR(FLASHLIGHT_MAGIC, 240, int)
+/* Direct 31-step MT6360 torch DAC control (0..30 = 25..400 mA, 12.5 mA/step). */
+#define FLASH_IOC_SET_TORCH_RAW            _IOR(FLASHLIGHT_MAGIC, 245, int)
 #define FLASH_IOC_GET_HW_FAULT             _IOR(FLASHLIGHT_MAGIC, 250, int)
 #define FLASH_IOC_GET_HW_FAULT2            _IOR(FLASHLIGHT_MAGIC, 251, int)
 #define FLASH_IOC_SET_FLASH_MODE           _IOWR(FLASHLIGHT_MAGIC, 256, int)

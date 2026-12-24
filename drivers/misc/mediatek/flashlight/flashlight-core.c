@@ -132,6 +132,45 @@ static int fl_set_level(struct flashlight_dev *fdev, int level)
 	fdev->level = level;
 	return 0;
 }
+
+static int fl_set_torch_raw(struct flashlight_dev *fdev, int raw)
+{
+	struct flashlight_dev_arg fl_dev_arg;
+	int ret;
+
+	if (!fdev || !fdev->ops) {
+		pr_info("Failed with no flashlight ops\n");
+		return -EINVAL;
+	}
+
+	raw = clamp_t(int, raw, 0, 30);
+
+	/* Respect power-throttling duty ceiling while keeping 12.5 mA granularity. */
+#ifdef CONFIG_MTK_FLASHLIGHT_PT
+	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) &&
+			fdev->low_pt_level >= 0) {
+		int max_raw = clamp_t(int, fdev->low_pt_level, 0, 15) * 2;
+
+		if (raw > max_raw) {
+			raw = max_raw;
+			pr_info("Clamp torch raw to (%d) since pt(%d,%d,%d)\n",
+					raw, pt_low_vol, pt_low_bat, pt_over_cur);
+		}
+	}
+#endif
+
+	fl_dev_arg.channel = fdev->dev_id.channel;
+	fl_dev_arg.arg = raw;
+	ret = fdev->ops->flashlight_ioctl(FLASH_IOC_SET_TORCH_RAW,
+				(unsigned long)&fl_dev_arg);
+	if (ret) {
+		pr_info("Failed to set torch raw (%d)\n", ret);
+		return ret;
+	}
+
+	fdev->level = raw >> 1;
+	return 0;
+}
 static int fl_set_flash_mode(struct flashlight_dev *fdev, int mode)
 {
 	struct flashlight_dev_arg fl_dev_arg;
@@ -1020,6 +1059,14 @@ static long _flashlight_ioctl(
 				type, ct, part, fl_arg.arg);
 		mutex_lock(&fl_mutex);
 		ret = fl_set_level(fdev, fl_arg.arg);
+		mutex_unlock(&fl_mutex);
+		break;
+
+	case FLASH_IOC_SET_TORCH_RAW:
+		pr_debug("FLASH_IOC_SET_TORCH_RAW(%d,%d,%d): %d\n",
+				type, ct, part, fl_arg.arg);
+		mutex_lock(&fl_mutex);
+		ret = fl_set_torch_raw(fdev, fl_arg.arg);
 		mutex_unlock(&fl_mutex);
 		break;
 

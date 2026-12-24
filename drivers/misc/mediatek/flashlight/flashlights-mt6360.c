@@ -266,6 +266,35 @@ static int mt6360_is_charger_ready(void)
 		return FLASHLIGHT_CHARGER_NOT_READY;
 }
 
+static int mt6360_max_torch_raw(void)
+{
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (is_project(19551) || is_project(19597) || is_project(19553) ||
+	    is_project(19550) || is_project(19556))
+		return 0x03;
+	if (is_project(19354) || is_project(19357) || is_project(19358) ||
+	    is_project(19359))
+		return 0x07;
+	if (is_project(19301) || is_project(19011) ||
+	    is_project(19536) || is_project(19537) || is_project(19538) ||
+	    is_project(19539) || is_project(19541) ||
+	    is_project(20291) || is_project(20292) || is_project(20293) ||
+	    is_project(20294) || is_project(20295))
+		return 0x0E;
+#endif
+	return 30;
+}
+
+static int mt6360_max_torch_duty(void)
+{
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (is_project(20291) || is_project(20292) || is_project(20293) ||
+	    is_project(20294) || is_project(20295))
+		return MT6360_LEVEL_TORCH_20291 - 1;
+#endif
+	return MT6360_LEVEL_TORCH - 1;
+}
+
 static int mt6360_is_torch(int level)
 {
 	if (is_project(20291) || is_project(20292) || is_project(20293)
@@ -1070,6 +1099,31 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 		fl_arg->arg = MT6360_HW_TIMEOUT;
 		#endif
 		break;
+
+	case FLASH_IOC_SET_TORCH_RAW: {
+		int raw = clamp_t(int, fl_arg->arg, 0, mt6360_max_torch_raw());
+		int duty = min_t(int, raw >> 1, mt6360_max_torch_duty());
+		struct flashlight_device *fdev;
+		int ret;
+
+		mutex_lock(&mt6360_mutex);
+		fdev = (channel == MT6360_CHANNEL_CH1) ?
+			flashlight_dev_ch1 : flashlight_dev_ch2;
+		if (!fdev) {
+			mutex_unlock(&mt6360_mutex);
+			return -ENODEV;
+		}
+		ret = flashlight_set_torch_brightness(fdev, raw);
+		if (!ret) {
+			/* Keep logical duty inside project torch range so strobe mode stays intact. */
+			if (channel == MT6360_CHANNEL_CH1)
+				mt6360_level_ch1 = duty;
+			else
+				mt6360_level_ch2 = duty;
+		}
+		mutex_unlock(&mt6360_mutex);
+		return ret;
+	}
 
 	default:
 		pr_info("No such command and arg(%d): (%d, %d)\n",

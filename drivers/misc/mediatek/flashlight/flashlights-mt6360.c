@@ -534,7 +534,9 @@ static int mt6360_set_level_ch1(int level)
 
 	/* set brightness level */
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
-	Oplus_get_torch_and_strobe_level_custom(mt6360_torch_level[level], mt6360_strobe_level[level], level, &torch_level, &strobe_level);
+	Oplus_get_torch_and_strobe_level_custom(
+		level < MT6360_LEVEL_TORCH ? mt6360_torch_level[level] : 0,
+		mt6360_strobe_level[level], level, &torch_level, &strobe_level);
 #endif
 	if (!mt6360_is_torch(level)) {
 		int raw_torch, eff_raw;
@@ -669,7 +671,9 @@ static int mt6360_set_level_ch2(int level)
 	/* set brightness level */
 	#ifdef OPLUS_FEATURE_CAMERA_COMMON
 	/* 2021/02/19, lishaoyang@Camera.Tunning, add for 19165 torch duty*/
-	Oplus_get_torch_and_strobe_level_custom(mt6360_torch_level[level], mt6360_strobe_level[level], level, &torch_level, &strobe_level);
+	Oplus_get_torch_and_strobe_level_custom(
+		level < MT6360_LEVEL_TORCH ? mt6360_torch_level[level] : 0,
+		mt6360_strobe_level[level], level, &torch_level, &strobe_level);
 	if (!mt6360_is_torch(level)) {
 		if (is_project(19165)) {
 			flashlight_set_torch_brightness(

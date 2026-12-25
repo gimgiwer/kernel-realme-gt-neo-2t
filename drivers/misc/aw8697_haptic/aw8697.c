@@ -2223,6 +2223,97 @@ static int aw8697_rtp_update(struct aw8697 *aw8697)
 				       aw8697_rtp_loaded);
 }
 
+static int aw8697_haptic_stop(struct aw8697 *aw8697);
+
+static void aw8697_ram_apply_soft_style(struct aw8697 *aw8697,
+					struct aw8697_container *fw)
+{
+	/* Match reference 170_soft.bin: soften only the 5 short UI click slots. */
+	static const struct {
+		u8 slot;
+		u8 scale_128;
+	} soft_slots[] = {
+		{ 1, 84 },
+		{ 2, 96 },
+		{ 4, 96 },
+		{ 6, 96 },
+		{ 7, 84 },
+	};
+	u16 base;
+	u8 *sram;
+	size_t sram_len;
+	size_t k;
+	size_t applied = 0;
+
+	if (aw8697->device_id != 832 ||
+	    READ_ONCE(aw8697->vibration_style) !=
+		    AW8697_HAPTIC_VIBRATION_SOFT_STYLE)
+		return;
+
+	if (!fw || fw->len < 4 + 49)
+		return;
+
+	base = ((u16)fw->data[2] << 8) | fw->data[3];
+	sram = fw->data + 4;
+	sram_len = (size_t)(fw->len - 4);
+
+	for (k = 0; k < ARRAY_SIZE(soft_slots); k++) {
+		const u8 *desc = sram + 1 + (soft_slots[k].slot - 1) * 4;
+		u16 st = ((u16)desc[0] << 8) | desc[1];
+		u16 en = ((u16)desc[2] << 8) | desc[3];
+		int scale_128 = soft_slots[k].scale_128;
+		u8 *buf;
+		int n, a_end, d_start, d_len, i;
+		s8 prev, cur, next;
+
+		if (st < base || en < st || (size_t)(st - base) < 49 ||
+		    (size_t)(en - base) >= sram_len)
+			continue;
+
+		buf = sram + (st - base);
+		n = (int)(en - st) + 1;
+		if (n < 4)
+			continue;
+
+		a_end = (n * 35) / 100;
+		if (a_end == 0)
+			a_end = 1;
+		d_start = (n * 45) / 100;
+		d_len = (n > d_start + 1) ? (n - 1 - d_start) : 1;
+
+		/* Pass 1: gentler attack and suppressed counter-phase brake tail. */
+		for (i = 0; i < n; i++) {
+			int env = 128;
+			int v;
+
+			if (i < a_end)
+				env = 32 + (96 * i) / a_end;
+			else if (i >= d_start)
+				env = 128 - (104 * (i - d_start)) / d_len;
+
+			v = ((int)(s8)buf[i] * scale_128 * env) >> 14;
+			buf[i] = (u8)(s8)clamp(v, -127, 127);
+		}
+
+		/* Pass 2: single zero-alloc 3-tap [1, 2, 1] >> 2 smoothing pass. */
+		prev = (s8)buf[0];
+		cur = (s8)buf[1];
+		for (i = 1; i < n - 1; i++) {
+			int sm;
+
+			next = (s8)buf[i + 1];
+			sm = ((int)prev + 2 * (int)cur + (int)next) >> 2;
+			buf[i] = (u8)(s8)clamp(sm, -127, 127);
+			prev = cur;
+			cur = next;
+		}
+		applied++;
+	}
+
+	pr_info("%s: applied soft style to %zu UI slots (device_id=%d)\n",
+		__func__, applied, aw8697->device_id);
+}
+
 static void aw8697_container_update(struct aw8697 *aw8697,
 				    struct aw8697_container *aw8697_cont)
 {
@@ -2232,6 +2323,11 @@ static void aw8697_container_update(struct aw8697 *aw8697,
 	pr_info("%s enter\n", __func__);
 
 	mutex_lock(&aw8697->lock);
+
+	aw8697_ram_apply_soft_style(aw8697, aw8697_cont);
+
+	/* Ensure standby before RAMINIT_EN during live style reloads. */
+	aw8697_haptic_stop(aw8697);
 
 	aw8697->ram.baseaddr_shift = 2;
 	aw8697->ram.ram_shift = 4;
@@ -5428,8 +5524,8 @@ static ssize_t proc_vibration_style_write(struct file *filp,
 	char buffer[5] = { 0 };
 	int val;
 
-	if (count > 5) {
-		return -EFAULT;
+	if (count == 0 || count >= sizeof(buffer)) {
+		return -EINVAL;
 	}
 
 	if (copy_from_user(buffer, buf, count)) {
@@ -5438,17 +5534,22 @@ static ssize_t proc_vibration_style_write(struct file *filp,
 	}
 
 	dev_err(aw8697->dev, "buffer=%s", buffer);
-	kstrtoint(buffer, 0, &val);
+	if (kstrtoint(buffer, 0, &val)) {
+		return -EINVAL;
+	}
 	dev_err(aw8697->dev, "val = %d", val);
 
 	if (val == 0) {
-		aw8697->vibration_style = AW8697_HAPTIC_VIBRATION_CRISP_STYLE;
+		WRITE_ONCE(aw8697->vibration_style,
+			   AW8697_HAPTIC_VIBRATION_CRISP_STYLE);
 		aw8697_ram_update(aw8697);
 	} else if (val == 1) {
-		aw8697->vibration_style = AW8697_HAPTIC_VIBRATION_SOFT_STYLE;
+		WRITE_ONCE(aw8697->vibration_style,
+			   AW8697_HAPTIC_VIBRATION_SOFT_STYLE);
 		aw8697_ram_update(aw8697);
 	} else {
-		aw8697->vibration_style = AW8697_HAPTIC_VIBRATION_CRISP_STYLE;
+		WRITE_ONCE(aw8697->vibration_style,
+			   AW8697_HAPTIC_VIBRATION_CRISP_STYLE);
 	}
 	return count;
 }

@@ -64,7 +64,7 @@ static char g_bind9[20] = { 0 };
 
 /* static int flashlight_write_flag=0; */
 struct iio_channel *thermistor_ch3;
-static int g_adc_channel3;
+static int g_adc_channel3 = -1;
 
 static int polling_trip_temp1 = 40000;
 static int polling_trip_temp2 = 20000;
@@ -321,6 +321,9 @@ static int get_hw_flashlight_temp(int *temp_out)
 		mtkts_flashlight_dprintk("IIO channel read failed %d\n", ret);
 		return ret;
 	}
+	/* A negative calibrated voltage would wrap to a cold NTC reading. */
+	if (val < 0)
+		return -ERANGE;
 	/* ret = ret*1800/4096; 82's ADC power */
 	mtkts_flashlight_dprintk("APtery output mV = %d\n", val);
 	output = mtk_ts_flashlight_volt_to_temp(val);
@@ -535,7 +538,7 @@ static int mtkts_flashlight_param_read(struct seq_file *m, void *v)
 	seq_printf(m, "%d\n", g_rap_pull_up_r);
 	seq_printf(m, "%d\n", g_rap_pull_up_voltage);
 	seq_printf(m, "%d\n", g_tap_over_critical_low);
-	seq_printf(m, "%d\n", g_adc_channel3);
+	seq_printf(m, "%d\n", READ_ONCE(g_adc_channel3));
 
 	return 0;
 }
@@ -751,10 +754,7 @@ static void mtk_flashlight_unregister_thermal(void)
 
 static int mtkts_flashlight_probe(struct platform_device *pdev)
 {
-	int err = 0;
-	int ret = 0;
-	struct proc_dir_entry *entry = NULL;
-	struct proc_dir_entry *mtkts_flashlight_dir = NULL;
+	struct iio_channel *channel;
 
 	mtkts_flashlight_dprintk("[%s]\n", __func__);
 
@@ -764,40 +764,24 @@ static int mtkts_flashlight_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	thermistor_ch3 = devm_kzalloc(&pdev->dev, sizeof(*thermistor_ch3),
-		GFP_KERNEL);
-	if (!thermistor_ch3)
-		return -ENOMEM;
+	channel = devm_iio_channel_get(&pdev->dev, "thermistor-ch3");
+	if (IS_ERR(channel))
+		return PTR_ERR(channel);
 
-	thermistor_ch3 = iio_channel_get(&pdev->dev, "thermistor-ch3");
-	ret = IS_ERR(thermistor_ch3);
-	if (ret) {
-		mtkts_flashlight_dprintk("[%s] fail to get auxadc iio ch0: %d\n",
-			__func__, ret);
-		return ret;
-	}
+	mutex_lock(&flashlight_lock);
+	thermistor_ch3 = channel;
+	WRITE_ONCE(g_adc_channel3, channel->channel->channel);
+	mutex_unlock(&flashlight_lock);
+	return 0;
+}
 
-	g_adc_channel3 = thermistor_ch3->channel->channel;
-	mtkts_flashlight_dprintk("[%s]get auxadc iio ch: %d\n", __func__,
-		thermistor_ch3->channel->channel);
-
-	mtkts_flashlight_dir = mtk_thermal_get_proc_drv_therm_dir_entry();
-	if (!mtkts_flashlight_dir) {
-		mtkts_flashlight_dprintk(
-			"[%s]: mkdir /proc/driver/thermal failed\n", __func__);
-	} else {
-		entry = proc_create("tzflashlight", 0664, mtkts_flashlight_dir,
-				&mtkts_flashlight_fops);
-		if (entry)
-			proc_set_user(entry, uid, gid);
-
-		entry = proc_create("tzflashlight_param", 0664, mtkts_flashlight_dir,
-				&mtkts_flashlight_param_fops);
-		if (entry)
-			proc_set_user(entry, uid, gid);
-	}
-
-	return err;
+static int mtkts_flashlight_remove(struct platform_device *pdev)
+{
+	mutex_lock(&flashlight_lock);
+	thermistor_ch3 = NULL;
+	WRITE_ONCE(g_adc_channel3, -1);
+	mutex_unlock(&flashlight_lock);
+	return 0;
 }
 
 #ifdef CONFIG_OF
@@ -809,7 +793,7 @@ const struct of_device_id mt_thermistor_of_match4[2] = {
 
 #define THERMAL_THERMISTOR_NAME    "mtboard-thermistor4"
 static struct platform_driver mtk_thermal_flashlight_driver = {
-	.remove = NULL,
+	.remove = mtkts_flashlight_remove,
 	.shutdown = NULL,
 	.probe = mtkts_flashlight_probe,
 	.suspend = NULL,
@@ -846,6 +830,11 @@ static int __init mtk_flashlight_init(void)
 	} else {
 		entry = proc_create("tzflashlight", 0664, mtk_flashlight_dir,
 							&mtkts_flashlight_fops);
+		if (entry)
+			proc_set_user(entry, uid, gid);
+		entry = proc_create("tzflashlight_param", 0664,
+				    mtk_flashlight_dir,
+				    &mtkts_flashlight_param_fops);
 		if (entry)
 			proc_set_user(entry, uid, gid);
 	}

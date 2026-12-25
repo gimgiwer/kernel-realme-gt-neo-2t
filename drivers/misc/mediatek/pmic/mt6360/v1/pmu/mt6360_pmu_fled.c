@@ -251,13 +251,13 @@ static const struct mt6360_pdata_prop mt6360_pdata_props[] = {
 			     MT6360_PMU_FLED1_TOR_CTRL, 0, 0x1F,
 			     mt6360_transform_tor_cur, 0),
 	MT6360_PDATA_VALPROP(fled1_strb_cur, struct mt6360_fled_platform_data,
-			     MT6360_PMU_FLED1_STRB_CTRL2, 0, 0x7F,
+			     MT6360_PMU_FLED1_STRB_CTRL2, 0, 0xFF,
 			     mt6360_transform_strb_cur, 0),
 	MT6360_PDATA_VALPROP(fled2_tor_cur, struct mt6360_fled_platform_data,
 			     MT6360_PMU_FLED2_TOR_CTRL, 0, 0x1F,
 			     mt6360_transform_tor_cur, 0),
 	MT6360_PDATA_VALPROP(fled2_strb_cur, struct mt6360_fled_platform_data,
-			     MT6360_PMU_FLED2_STRB_CTRL2, 0, 0x7F,
+			     MT6360_PMU_FLED2_STRB_CTRL2, 0, 0xFF,
 			     mt6360_transform_strb_cur, 0),
 };
 
@@ -300,14 +300,14 @@ static int mt6360_fled_parse_dt_data(struct device *dev,
 static struct flashlight_properties mt6360_fled_props = {
 	.type = FLASHLIGHT_TYPE_LED,
 	.torch_brightness = 0,
-	.torch_max_brightness = 31,	/* 00000 ~ 11110 */
+	.torch_max_brightness = 30, /* 00000 ~ 11110 */
 	.strobe_brightness = 0,
 	/*
 	 * 25 ~ 750mA, step = 6.25mA, 117 steps
 	 * 762.5 ~ 1500mA, step = 12.5mA, 60 steps
 	 * 117 + 60 = 177
 	 */
-	.strobe_max_brightness = 177,
+	.strobe_max_brightness = 176,
 	.strobe_delay = 0,
 	.strobe_timeout = 0,
 	.alias_name = "mt6360-fled",
@@ -535,9 +535,7 @@ static int mt6360_fled_strobe_current_list(struct rt_fled_dev *fled,
 		return -EINVAL;
 	if (selector < 117)
 		return 25000 + selector * 6250;
-	/* make the base 762.5 mA */
-	selector -= 60;
-	return 750000 + selector * 12500;
+	return 762500 + (selector - 117) * 12500;
 }
 
 #define MT6360_TCL_MAX	8
@@ -562,6 +560,9 @@ static int mt6360_fled_set_torch_current_sel(struct rt_fled_dev *fled,
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
 
+	if (selector < 0 || selector > fled->init_props->torch_max_brightness)
+		return -EINVAL;
+
 	return mt6360_pmu_reg_update_bits(fi->mpi, fi->id == MT6360_FLED1 ?
 					  MT6360_PMU_FLED1_TOR_CTRL :
 					  MT6360_PMU_FLED2_TOR_CTRL,
@@ -573,28 +574,21 @@ static int mt6360_fled_set_strobe_current_sel(struct rt_fled_dev *fled,
 					      int selector)
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
-	int ret;
+	u8 value;
 	u8 reg_strb_cur = (fi->id == MT6360_FLED1 ?
 			   MT6360_PMU_FLED1_STRB_CTRL2 :
 			   MT6360_PMU_FLED2_STRB_CTRL2);
 
-	if (selector > 177 || selector < 0) {
-		ret = -EINVAL;
-		return ret;
-	}
+	if (selector < 0 || selector > fled->init_props->strobe_max_brightness)
+		return -EINVAL;
 
+	/* Range and current occupy one byte. Never expose a mixed setting. */
 	if (selector < 117) /* 25 ~ 750mA */
-		ret = mt6360_pmu_reg_set_bits(fi->mpi, reg_strb_cur,
-					     MT6360_UTRAL_ISTRB_MASK);
-	else { /* 762.5 ~ 1500mA */
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, reg_strb_cur,
-					     MT6360_UTRAL_ISTRB_MASK);
-		selector -= 60; /* make the base 762.5 mA */
-	}
+		value = MT6360_UTRAL_ISTRB_MASK | selector;
+	else /* 762.5 ~ 1500mA */
+		value = selector - 60;
 
-	return mt6360_pmu_reg_update_bits(fi->mpi, reg_strb_cur,
-					  MT6360_ISTRB_MASK,
-					  (u8)selector << MT6360_ISTRB_SHIFT);
+	return mt6360_pmu_reg_write(fi->mpi, reg_strb_cur, value);
 }
 
 static int mt6360_fled_set_timeout_level_sel(struct rt_fled_dev *fled,
@@ -638,13 +632,16 @@ static int mt6360_fled_get_torch_current_sel(struct rt_fled_dev *fled)
 		return ret;
 	}
 
-	return ((u8)ret & MT6360_ITOR_MASK) >> MT6360_ITOR_SHIFT;
+	ret = (ret & MT6360_ITOR_MASK) >> MT6360_ITOR_SHIFT;
+	if (ret > fled->init_props->torch_max_brightness)
+		return -ERANGE;
+	return ret;
 }
 
 static int mt6360_fled_get_strobe_current_sel(struct rt_fled_dev *fled)
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
-	int ret;
+	int ret, code;
 
 	ret = mt6360_pmu_reg_read(fi->mpi, fi->id == MT6360_FLED1 ?
 				  MT6360_PMU_FLED1_STRB_CTRL2 :
@@ -654,7 +651,15 @@ static int mt6360_fled_get_strobe_current_sel(struct rt_fled_dev *fled)
 		return ret;
 	}
 
-	return ((u32)ret & MT6360_ISTRB_MASK) >> MT6360_ISTRB_SHIFT;
+	code = (ret & MT6360_ISTRB_MASK) >> MT6360_ISTRB_SHIFT;
+	if (code > 116)
+		return -ERANGE;
+	if (ret & MT6360_UTRAL_ISTRB_MASK)
+		return code;
+	/* 50 to 750 mA are also representable in the finer range. */
+	if (code <= 56)
+		return 4 + 2 * code;
+	return code + 60;
 }
 
 static int mt6360_fled_get_timeout_level_sel(struct rt_fled_dev *fled)

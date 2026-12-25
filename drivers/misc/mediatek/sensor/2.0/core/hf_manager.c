@@ -20,6 +20,7 @@
 #include <linux/sched_clock.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
+#include <linux/spinlock.h>
 #include <linux/log2.h>
 
 #include "hf_manager.h"
@@ -28,21 +29,26 @@
 static int major;
 static struct class *hf_manager_class;
 static struct task_struct *task;
+static DEFINE_SPINLOCK(hf_lux_lock);
 static int hf_last_lux;
 static u64 hf_last_lux_ns;
 
 bool hf_manager_get_last_lux(int *lux, u64 max_age_ms)
 {
-	u64 ts = READ_ONCE(hf_last_lux_ns);
-	u64 now;
+	unsigned long flags;
+	u64 now, ts;
+	int sample;
 
-	if (!lux || !ts)
+	if (!lux)
 		return false;
-	smp_rmb();
+	spin_lock_irqsave(&hf_lux_lock, flags);
+	ts = hf_last_lux_ns;
+	sample = hf_last_lux;
+	spin_unlock_irqrestore(&hf_lux_lock, flags);
 	now = ktime_get_boot_ns();
-	if (now > ts && div_u64(now - ts, NSEC_PER_MSEC) > max_age_ms)
+	if (!ts || div_u64(now - ts, NSEC_PER_MSEC) > max_age_ms)
 		return false;
-	*lux = READ_ONCE(hf_last_lux);
+	*lux = sample;
 	return true;
 }
 EXPORT_SYMBOL_GPL(hf_manager_get_last_lux);
@@ -215,15 +221,18 @@ static int hf_manager_io_report(struct hf_manager *manager,
 		return 0;
 	}
 	if (event->sensor_type == SENSOR_TYPE_LIGHT &&
-	    event->action == DATA_ACTION &&
-	    event->word[0] >= 0) {
-		u64 now = ktime_get_boot_ns();
-		u64 ts = (event->timestamp > 0 && (u64)event->timestamp <= now) ?
-			 (u64)event->timestamp : now;
+	    event->action == DATA_ACTION && event->word[0] >= 0 &&
+	    event->timestamp > 0) {
+		unsigned long flags;
+		u64 ts = min_t(u64, event->timestamp, ktime_get_boot_ns());
 
-		WRITE_ONCE(hf_last_lux, event->word[0]);
-		smp_wmb();
-		WRITE_ONCE(hf_last_lux_ns, ts);
+		/* A late batch must not replace a newer light sample. */
+		spin_lock_irqsave(&hf_lux_lock, flags);
+		if (ts >= hf_last_lux_ns) {
+			hf_last_lux = event->word[0];
+			hf_last_lux_ns = ts;
+		}
+		spin_unlock_irqrestore(&hf_lux_lock, flags);
 	}
 	return hf_manager_find_client(manager->core, event);
 }

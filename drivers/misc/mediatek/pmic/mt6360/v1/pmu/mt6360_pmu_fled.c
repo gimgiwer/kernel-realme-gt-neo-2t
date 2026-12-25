@@ -20,8 +20,6 @@
 static DEFINE_MUTEX(fled_lock);
 
 static bool mt6360_fled_inited;
-static enum flashlight_mode mt6360_global_mode = FLASHLIGHT_MODE_OFF;
-static u8 mt6360_fled_on;
 
 enum mt6360_fled_dev {
 	MT6360_FLED1 = 0,
@@ -350,10 +348,12 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 				enum flashlight_mode mode)
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
-	u8 val, mask;
-	int ret = 0;
-	u8 en_bit = (fi->id == MT6360_FLED1) ? MT6360_FLCS1_EN_MASK :
-		    MT6360_FLCS2_EN_MASK;
+	const u8 channels = MT6360_FLCS1_EN_MASK | MT6360_FLCS2_EN_MASK;
+	const u8 controls = MT6360_FL_TORCH_MASK | MT6360_FL_STROBE_MASK;
+	u8 selected = fi->id == MT6360_FLED1 ? MT6360_FLCS1_EN_MASK :
+					       MT6360_FLCS2_EN_MASK;
+	u8 active, control;
+	int ret;
 	bool hz_en = false, cfo_en = true;
 
 	switch (mode) {
@@ -379,116 +379,66 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 		break;
 	}
 
-	dev_info(fi->dev, "%s set %s mutex_lock +\n", __func__,
-		flashlight_mode_str[mode]);
+	if (mode == FLASHLIGHT_MODE_DUAL_OFF ||
+	    mode == FLASHLIGHT_MODE_DUAL_TORCH ||
+	    mode == FLASHLIGHT_MODE_DUAL_FLASH) {
+		if (fi->id != MT6360_FLED1)
+			return -EINVAL;
+		selected = channels;
+	}
+
 	mutex_lock(&fled_lock);
-	dev_info(fi->dev, "%s set %s mutex_lock -\n", __func__,
-		flashlight_mode_str[mode]);
+	ret = mt6360_pmu_reg_read(fi->mpi, MT6360_PMU_FLED_EN);
+	if (ret < 0)
+		goto out;
+	active = ret & channels;
+
 	switch (mode) {
-	case FLASHLIGHT_MODE_TORCH:
-		if (mt6360_global_mode == FLASHLIGHT_MODE_FLASH ||
-		    mt6360_global_mode == FLASHLIGHT_MODE_DUAL_FLASH)
-			goto out;
-		/* Fled en/Strobe off/Torch on */
+	case FLASHLIGHT_MODE_OFF:
+	case FLASHLIGHT_MODE_DUAL_OFF:
+		if (!(active & ~selected))
+			selected |= controls;
 		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					      MT6360_FL_STROBE_MASK);
-		if (ret < 0)
-			break;
-		udelay(500);
-		val = en_bit | MT6360_FL_TORCH_MASK;
-		ret = mt6360_pmu_reg_set_bits(fi->mpi, MT6360_PMU_FLED_EN, val);
-		if (ret < 0)
-			break;
-		udelay(500);
-		mt6360_global_mode = mode;
-		mt6360_fled_on |= 1 << fi->id;
+					      selected);
+		goto out;
+	case FLASHLIGHT_MODE_TORCH:
+	case FLASHLIGHT_MODE_DUAL_TORCH:
+		control = MT6360_FL_TORCH_MASK;
 		break;
 	case FLASHLIGHT_MODE_FLASH:
-		/* strobe off */
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					     MT6360_FL_STROBE_MASK);
-		if (ret < 0)
-			break;
-		udelay(400);
-		/* fled en/strobe on */
-		val = en_bit | MT6360_FL_STROBE_MASK;
-		mask = val;
-		ret = mt6360_pmu_reg_update_bits(fi->mpi, MT6360_PMU_FLED_EN,
-						 mask, val);
-		if (ret < 0)
-			break;
-		mdelay(5);
-		mt6360_global_mode = mode;
-		mt6360_fled_on |= 1 << fi->id;
-		break;
-	case FLASHLIGHT_MODE_OFF:
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					     en_bit);
-		if (ret < 0)
-			break;
-		mt6360_fled_on &= ~(1 << fi->id);
-		if (mt6360_fled_on == 0)
-			mt6360_global_mode = mode;
-		break;
 	case FLASHLIGHT_MODE_DUAL_FLASH:
-		if (fi->id == MT6360_FLED2)
-			goto out;
-		/* strobe off */
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					     MT6360_FL_STROBE_MASK);
-		if (ret < 0)
-			break;
-		udelay(400);
-		/* fled en/strobe on */
-		val = en_bit | MT6360_FLCS2_EN_MASK | MT6360_FL_STROBE_MASK;
-		mask = val;
-		ret = mt6360_pmu_reg_update_bits(fi->mpi, MT6360_PMU_FLED_EN,
-						 mask, val);
-		if (ret < 0)
-			break;
-		mt6360_global_mode = mode;
-		mt6360_fled_on |= (BIT(MT6360_FLED1) | BIT(MT6360_FLED2));
-		break;
-	case FLASHLIGHT_MODE_DUAL_TORCH:
-		if (fi->id == MT6360_FLED2)
-			goto out;
-		if (mt6360_global_mode == FLASHLIGHT_MODE_FLASH ||
-		    mt6360_global_mode == FLASHLIGHT_MODE_DUAL_FLASH)
-			goto out;
-		/* Fled en/Strobe off/Torch on */
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					      MT6360_FL_STROBE_MASK);
-		if (ret < 0)
-			break;
-		udelay(500);
-		val = en_bit | MT6360_FLCS2_EN_MASK | MT6360_FL_TORCH_MASK;
-		ret = mt6360_pmu_reg_set_bits(fi->mpi, MT6360_PMU_FLED_EN, val);
-		if (ret < 0)
-			break;
-		udelay(500);
-		mt6360_global_mode = mode;
-		mt6360_fled_on |= (BIT(MT6360_FLED1) | BIT(MT6360_FLED2));
-		break;
-	case FLASHLIGHT_MODE_DUAL_OFF:
-		if (fi->id == MT6360_FLED2)
-			goto out;
-		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
-					      en_bit | MT6360_FLCS2_EN_MASK);
-		if (ret < 0)
-			break;
-		mt6360_fled_on = 0;
-		mt6360_global_mode = FLASHLIGHT_MODE_OFF;
+		control = MT6360_FL_STROBE_MASK;
 		break;
 	default:
-		mutex_unlock(&fled_lock);
-		return -EINVAL;
+		ret = -EINVAL;
+		goto out;
 	}
+
+	/* Both current sinks share one mode. Never re-trigger a peer. */
+	if (active && (ret & controls) != control) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (!(active & ~selected)) {
+		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
+					      active ? MT6360_FL_STROBE_MASK :
+						       controls);
+		if (ret < 0)
+			goto out;
+		if (control == MT6360_FL_STROBE_MASK)
+			udelay(400);
+		else
+			udelay(500);
+	}
+
+	ret = mt6360_pmu_reg_set_bits(fi->mpi, MT6360_PMU_FLED_EN,
+				      selected | control);
 	if (ret < 0)
-		dev_info(fi->dev, "%s set %s mode fail\n", __func__,
-			 flashlight_mode_str[mode]);
-	else
-		dev_info(fi->dev, "%s set %s\n", __func__,
-			 flashlight_mode_str[mode]);
+		goto out;
+	if (control == MT6360_FL_TORCH_MASK)
+		udelay(500);
+	else if (mode == FLASHLIGHT_MODE_FLASH)
+		mdelay(5);
 out:
 	mutex_unlock(&fled_lock);
 	return ret;
@@ -497,18 +447,16 @@ out:
 static int mt6360_fled_get_mode(struct rt_fled_dev *fled)
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
+	u8 selected = fi->id == MT6360_FLED1 ? MT6360_FLCS1_EN_MASK :
+					       MT6360_FLCS2_EN_MASK;
 	int ret;
-
-	if (fi->id == MT6360_FLED2) {
-		dev_err(fi->dev, "%s FLED2 not support get mode\n", __func__);
-		return 0;
-	}
 
 	ret = mt6360_pmu_reg_read(fi->mpi, MT6360_PMU_FLED_EN);
 	if (ret < 0)
-		return -EINVAL;
-
-	if ((u8)ret & MT6360_FL_STROBE_MASK)
+		return ret;
+	if (!(ret & selected))
+		return FLASHLIGHT_MODE_OFF;
+	if (ret & MT6360_FL_STROBE_MASK)
 		return FLASHLIGHT_MODE_FLASH;
 	if (ret & MT6360_FL_TORCH_MASK)
 		return FLASHLIGHT_MODE_TORCH;

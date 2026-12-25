@@ -102,6 +102,7 @@ void __attribute__ ((weak)) kicker_pbm_by_flash(bool status)
 static int fl_set_level(struct flashlight_dev *fdev, int level)
 {
 	struct flashlight_dev_arg fl_dev_arg;
+	int ret;
 
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
@@ -122,11 +123,10 @@ static int fl_set_level(struct flashlight_dev *fdev, int level)
 	/* ioctl */
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg = level;
-	if (fdev->ops->flashlight_ioctl(FLASH_IOC_SET_DUTY,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set level\n");
-		return -EFAULT;
-	}
+	ret = fdev->ops->flashlight_ioctl(FLASH_IOC_SET_DUTY,
+					  (unsigned long)&fl_dev_arg);
+	if (ret)
+		return ret;
 
 	/* update device status */
 	fdev->level = level;
@@ -192,6 +192,7 @@ static int fl_set_flash_mode(struct flashlight_dev *fdev, int mode)
 static int fl_enable(struct flashlight_dev *fdev, int enable)
 {
 	struct flashlight_dev_arg fl_dev_arg;
+	int ret;
 
 	if (!fdev || !fdev->ops) {
 		pr_info("Failed with no flashlight ops\n");
@@ -220,11 +221,10 @@ static int fl_enable(struct flashlight_dev *fdev, int enable)
 	/* ioctl */
 	fl_dev_arg.channel = fdev->dev_id.channel;
 	fl_dev_arg.arg = enable;
-	if (fdev->ops->flashlight_ioctl(FLASH_IOC_SET_ONOFF,
-				(unsigned long)&fl_dev_arg)) {
-		pr_info("Failed to set on/off\n");
-		return -EFAULT;
-	}
+	ret = fdev->ops->flashlight_ioctl(FLASH_IOC_SET_ONOFF,
+					  (unsigned long)&fl_dev_arg);
+	if (ret)
+		return ret;
 
 	/* update device status */
 	fdev->enable = enable;
@@ -1266,8 +1266,9 @@ static ssize_t flashlight_strobe_store(struct device *dev,
 			fl_arg.channel, fl_arg.decouple);
 
 	if (fdev->ops) {
-		fdev->ops->flashlight_strobe_store(fl_arg);
-		ret = size;
+		ret = fdev->ops->flashlight_strobe_store(fl_arg);
+		if (ret >= 0)
+			ret = size;
 	} else {
 		pr_info("Failed with no flashlight ops\n");
 		ret = -1;

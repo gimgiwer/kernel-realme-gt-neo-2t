@@ -517,29 +517,30 @@ static int mt6360_disable(int channel)
 	return ret;
 }
 
-/* set flashlight level */
-static int mt6360_set_level_ch1(int level)
+static int mt6360_write_torch_ch1_locked(int raw)
 {
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	int torch_level, strobe_level;
-	#endif
+	int eff = mt6360_torch_active ? min(raw, mt6360_thermal_cap_raw) : raw;
+	int ret;
 
-	level = mt6360_verify_level(level);
-	mt6360_level_ch1 = level;
+	ret = flashlight_set_torch_brightness(flashlight_dev_ch1, eff);
+	if (ret)
+		return ret;
 
-	if (!flashlight_dev_ch1) {
-		pr_info("Failed to set ht level since no flashlight device.\n");
-		return -1;
+	mt6360_last_raw_ch1 = raw;
+	if (mt6360_torch_active) {
+		mt6360_soft_start_active = false;
+		mt6360_target_raw = raw;
+		mt6360_cur_raw = eff;
+		mt6360_ramp_retries = 0;
+		cancel_delayed_work(&mt6360_ramp_work);
 	}
+	return 0;
+}
 
-	/* set brightness level */
-#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	Oplus_get_torch_and_strobe_level_custom(
-		level < MT6360_LEVEL_TORCH ? mt6360_torch_level[level] : 0,
-		mt6360_strobe_level[level], level, &torch_level, &strobe_level);
-#endif
+static int mt6360_set_level_ch1(int level, int torch_level)
+{
 	if (!mt6360_is_torch(level)) {
-		int raw_torch, eff_raw;
+		int raw_torch;
 
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
 		if (is_project(19165)) {
@@ -593,177 +594,120 @@ static int mt6360_set_level_ch1(int level)
 		raw_torch = mt6360_torch_level[level];
 #endif
 		raw_torch = clamp_t(int, raw_torch, 0, mt6360_max_torch_raw());
-		/* Respect active thermal cap even on legacy SET_DUTY fallback path. */
-		mutex_lock(&mt6360_mutex);
-		mt6360_last_raw_ch1 = raw_torch;
-		eff_raw = raw_torch;
-		if (mt6360_torch_active && !mt6360_disable_pending) {
-			mt6360_soft_start_active = false;
-			mt6360_target_raw = raw_torch;
-			eff_raw = min(raw_torch, mt6360_thermal_cap_raw);
-			mt6360_ramp_retries = 0;
-			cancel_delayed_work(&mt6360_ramp_work);
-		} else if (mt6360_disable_pending) {
-			eff_raw = 0;
-		}
-		if (!flashlight_set_torch_brightness(flashlight_dev_ch1, eff_raw)) {
-			if (mt6360_torch_active)
-				mt6360_cur_raw = eff_raw;
-		} else if (mt6360_torch_active && !mt6360_disable_pending) {
-			mt6360_ramp_step_jiffies = max_t(unsigned long, 1,
-				msecs_to_jiffies(MT6360_THERMAL_STEP_MS));
-			schedule_delayed_work(&mt6360_ramp_work,
-				mt6360_ramp_step_jiffies);
-		}
-		mutex_unlock(&mt6360_mutex);
+		return mt6360_write_torch_ch1_locked(raw_torch);
 	}
-
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	if (is_project(20827) || is_project(20831) || is_project(21881) || is_project(21882) || is_project(21015) || is_project(21217) || is_project(21218)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, strobe_level);
-	} else if (is_project(19354) || is_project(19357) || is_project(19358) || is_project(19359))
-	{
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level_19357[level]);
-	} else if (is_project(19551) || is_project(19597)||is_project(19553)||is_project(19550)||is_project(19556)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level_19551[level]);
-	} else if (is_project(22693) || is_project(22694) || is_project(22612) || is_project(0x226B1)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level_22693[level]);
-	} else if (is_project(19537) || is_project(19538) ||
-		is_project(19536) || is_project(19539) ||
-		is_project(19541)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level_19537[level]);
-	} else if (is_project(20291) || is_project(20292) ||
-		is_project(20293) || is_project(20294) ||
-		is_project(20295)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level_20291[level]);
-	} else {
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch1, mt6360_strobe_level[level]);
-	}
-	#else
-	flashlight_set_strobe_brightness(
-		flashlight_dev_ch1, mt6360_strobe_level[level]);
-	#endif
-
 	return 0;
 }
 
-static int mt6360_set_level_ch2(int level)
+static int mt6360_set_level_ch2(int level, int torch_level)
 {
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	int torch_level, strobe_level;
-	#endif
-
-	level = mt6360_verify_level(level);
-	mt6360_level_ch2 = level;
-
-	if (!flashlight_dev_ch2) {
-		pr_info("Failed to set lt level since no flashlight device.\n");
-		return -1;
-	}
-
-	/* set brightness level */
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	/* 2021/02/19, lishaoyang@Camera.Tunning, add for 19165 torch duty*/
-	Oplus_get_torch_and_strobe_level_custom(
-		level < MT6360_LEVEL_TORCH ? mt6360_torch_level[level] : 0,
-		mt6360_strobe_level[level], level, &torch_level, &strobe_level);
 	if (!mt6360_is_torch(level)) {
+		int raw_torch;
+
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 		if (is_project(19165)) {
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, mt6360_torch_level_19165[level]);
+			raw_torch = mt6360_torch_level_19165[level];
 		} else if (is_project(21127) || is_project(21305)){
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, mt6360_torch_level_21127[level]);
+			raw_torch = mt6360_torch_level_21127[level];
 		} else if (is_project(20827) || is_project(20831) || is_project(21881) || is_project(21882) || is_project(21015) || is_project(21217) || is_project(21218)) {
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, torch_level);
+			raw_torch = torch_level;
 		} else if (is_project(19551) || is_project(19597)||is_project(19553)||is_project(19550)||is_project(19556)) {
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, mt6360_torch_level_19551[level]);
+			raw_torch = mt6360_torch_level_19551[level];
 		} else if (is_project(19354) || is_project(19357) || is_project(19358) || is_project(19359)) {
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, mt6360_torch_level_19357[level]);
+			raw_torch = mt6360_torch_level_19357[level];
 		} else if (is_project(19301) || is_project(19011)) {
-		        flashlight_set_torch_brightness(
-			        flashlight_dev_ch2, mt6360_torch_level_19301[level]);
+			raw_torch = mt6360_torch_level_19301[level];
 		} else if (is_project(19537) || is_project(19538) ||
 			is_project(19536) || is_project(19539) ||
 			is_project(19541)) {
-		        flashlight_set_torch_brightness(
-			        flashlight_dev_ch2, mt6360_torch_level_19537[level]);
+			raw_torch = mt6360_torch_level_19537[level];
 		} else if (is_project(20291) || is_project(20292) ||
 			is_project(20293) || is_project(20294) ||
 			is_project(20295)) {
-		        flashlight_set_torch_brightness(
-			        flashlight_dev_ch2, mt6360_torch_level_20291[level]);
+			raw_torch = mt6360_torch_level_20291[level];
 		} else if (is_project(22693) || is_project(22693) || is_project(22612)) {
-		        flashlight_set_torch_brightness(
-			        flashlight_dev_ch2, mt6360_torch_level_22693[level]);
+			raw_torch = mt6360_torch_level_22693[level];
 		} else {
-			flashlight_set_torch_brightness(
-				flashlight_dev_ch2, mt6360_torch_level[level]);
+			raw_torch = mt6360_torch_level[level];
 		}
+#else
+		raw_torch = mt6360_torch_level[level];
+#endif
+		return flashlight_set_torch_brightness(flashlight_dev_ch2,
+						       raw_torch);
 	}
-	#else
-	if (!mt6360_is_torch(level))
-		flashlight_set_torch_brightness(
-			flashlight_dev_ch2, mt6360_torch_level[level]);
-	#endif
-
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	if (is_project(20827) || is_project(20831) || is_project(21881) || is_project(21882) || is_project(21015) || is_project(21217) || is_project(21218)) {
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, strobe_level);
-	} else if (is_project(19354) || is_project(19357) || is_project(19358) || is_project(19359)) {
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level_19357[level]);
-	} else if (is_project(19551) || is_project(19597)||is_project(19553)||is_project(19550)||is_project(19556)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level_19551[level]);
-	} else if (is_project(22693) || is_project(22694) || is_project(22612) || is_project(0x226B1)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level_22693[level]);
-	} else if (is_project(19537) || is_project(19538) ||
-		is_project(19536) || is_project(19539) ||
-		is_project(19541)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level_19537[level]);
-	} else if (is_project(20291) || is_project(20292) ||
-		is_project(20293) || is_project(20294) ||
-		is_project(20295)){
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level_20291[level]);
-	} else {
-		flashlight_set_strobe_brightness(
-			flashlight_dev_ch2, mt6360_strobe_level[level]);
-	}
-	#else
-	flashlight_set_strobe_brightness(
-		flashlight_dev_ch2, mt6360_strobe_level[level]);
-	#endif
-
 	return 0;
 }
 
 static int mt6360_set_level(int channel, int level)
 {
-	if (channel == MT6360_CHANNEL_CH1)
-		mt6360_set_level_ch1(level);
-	else if (channel == MT6360_CHANNEL_CH2)
-		mt6360_set_level_ch2(level);
-	else {
-		pr_info("Error channel\n");
-		return -1;
+	struct flashlight_device *fdev;
+	int torch_level = 0;
+	int strobe_level;
+	int ret;
+
+	if (channel < 0 || channel >= MT6360_CHANNEL_NUM)
+		return -EINVAL;
+
+	level = mt6360_verify_level(level);
+	strobe_level = mt6360_strobe_level[level];
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	if (is_project(20827) || is_project(20831) || is_project(21881) ||
+	    is_project(21882) || is_project(21015) || is_project(21217) ||
+	    is_project(21218)) {
+		Oplus_get_torch_and_strobe_level_custom(
+			level < MT6360_LEVEL_TORCH ? mt6360_torch_level[level] :
+						     0,
+			strobe_level, level, &torch_level, &strobe_level);
+	} else if (is_project(19354) || is_project(19357) ||
+		   is_project(19358) || is_project(19359)) {
+		strobe_level = mt6360_strobe_level_19357[level];
+	} else if (is_project(19551) || is_project(19597) ||
+		   is_project(19553) || is_project(19550) ||
+		   is_project(19556)) {
+		strobe_level = mt6360_strobe_level_19551[level];
+	} else if (is_project(22693) || is_project(22694) ||
+		   is_project(22612) || is_project(0x226B1)) {
+		strobe_level = mt6360_strobe_level_22693[level];
+	} else if (is_project(19537) || is_project(19538) ||
+		   is_project(19536) || is_project(19539) ||
+		   is_project(19541)) {
+		strobe_level = mt6360_strobe_level_19537[level];
+	} else if (is_project(20291) || is_project(20292) ||
+		   is_project(20293) || is_project(20294) ||
+		   is_project(20295)) {
+		strobe_level = mt6360_strobe_level_20291[level];
+	}
+#endif
+
+	mutex_lock(&mt6360_mutex);
+	fdev = channel == MT6360_CHANNEL_CH1 ? flashlight_dev_ch1 :
+					       flashlight_dev_ch2;
+	if (!fdev) {
+		ret = -ENODEV;
+		goto out;
+	}
+	if (channel == MT6360_CHANNEL_CH1 && mt6360_disable_pending) {
+		ret = -EBUSY;
+		goto out;
 	}
 
-	return 0;
+	/* Program the strobe before committing a new torch target. */
+	ret = flashlight_set_strobe_brightness(fdev, strobe_level);
+	if (ret)
+		goto out;
+	if (channel == MT6360_CHANNEL_CH1) {
+		ret = mt6360_set_level_ch1(level, torch_level);
+		if (!ret)
+			mt6360_level_ch1 = level;
+	} else {
+		ret = mt6360_set_level_ch2(level, torch_level);
+		if (!ret)
+			mt6360_level_ch2 = level;
+	}
+out:
+	mutex_unlock(&mt6360_mutex);
+	return ret;
 }
 
 static void mt6360_torch_session_stop_locked(void)
@@ -1220,7 +1164,8 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 {
 	struct flashlight_dev_arg *fl_arg;
 	int channel;
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	int ret;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 	int ch1_timeout = 0;
 	int ch2_timeout = 0;
 	int ch1_duty    = 0;
@@ -1274,19 +1219,22 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_DUTY:
 		pr_debug("FLASH_IOC_SET_DUTY(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		#ifdef OPLUS_FEATURE_CAMERA_COMMON
-		Oplus2Channel_set_duty_custom(mt6360_level_ch1, mt6360_level_ch2, channel, fl_arg->arg, &ch1_duty, &ch2_duty);
-		if (is_project(20291) || is_project(20292) || is_project(20293) ||
-			is_project(20294) || is_project(20295)) {
-			mt6360_set_level(channel, fl_arg->arg);
-		} else {
-			mt6360_set_level(MT6360_CHANNEL_CH1, ch1_duty);
-			mt6360_set_level(MT6360_CHANNEL_CH2, ch2_duty);
-		}
-		#else
-		mt6360_set_level(channel, fl_arg->arg);
-		#endif
-		break;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+		if (is_project(21651) || is_project(20291) ||
+		    is_project(20292) || is_project(20293) ||
+		    is_project(20294) || is_project(20295))
+			return mt6360_set_level(channel, fl_arg->arg);
+		Oplus2Channel_set_duty_custom(mt6360_level_ch1,
+					      mt6360_level_ch2, channel,
+					      fl_arg->arg, &ch1_duty,
+					      &ch2_duty);
+		ret = mt6360_set_level(MT6360_CHANNEL_CH1, ch1_duty);
+		if (ret)
+			return ret;
+		return mt6360_set_level(MT6360_CHANNEL_CH2, ch2_duty);
+#else
+		return mt6360_set_level(channel, fl_arg->arg);
+#endif
 
 	case FLASH_IOC_SET_SCENARIO:
 		pr_debug("FLASH_IOC_SET_SCENARIO(%d): %d\n",
@@ -1401,8 +1349,6 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 		int raw = clamp_t(int, fl_arg->arg, 0, mt6360_max_torch_raw());
 		int duty = min_t(int, raw >> 1, mt6360_max_torch_duty());
 		struct flashlight_device *fdev;
-		int eff = raw;
-		int ret;
 
 		mutex_lock(&mt6360_mutex);
 		fdev = (channel == MT6360_CHANNEL_CH1) ?
@@ -1417,7 +1363,6 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 				mutex_unlock(&mt6360_mutex);
 				return -EBUSY;
 			}
-			mt6360_last_raw_ch1 = raw;
 			if (mt6360_torch_active) {
 				u64 elapsed_ns = ktime_get_boot_ns() -
 						 mt6360_enable_ns;
@@ -1432,30 +1377,14 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 					mutex_unlock(&mt6360_mutex);
 					return 0;
 				}
-				/* Manual slider move: stop soft-start and apply immediately. */
-				mt6360_soft_start_active = false;
-				mt6360_target_raw = raw;
-				eff = min(raw, mt6360_thermal_cap_raw);
-				mt6360_ramp_retries = 0;
-				cancel_delayed_work(&mt6360_ramp_work);
 			}
-		}
-		ret = flashlight_set_torch_brightness(fdev, eff);
-		if (!ret) {
-			/* Keep logical duty inside project torch range so strobe mode stays intact. */
-			if (channel == MT6360_CHANNEL_CH1) {
+			ret = mt6360_write_torch_ch1_locked(raw);
+			if (!ret)
 				mt6360_level_ch1 = duty;
-				if (mt6360_torch_active)
-					mt6360_cur_raw = eff;
-			} else {
+		} else {
+			ret = flashlight_set_torch_brightness(fdev, raw);
+			if (!ret)
 				mt6360_level_ch2 = duty;
-			}
-		} else if (channel == MT6360_CHANNEL_CH1 &&
-			   mt6360_torch_active && !mt6360_disable_pending) {
-			mt6360_ramp_step_jiffies = max_t(unsigned long, 1,
-				msecs_to_jiffies(MT6360_THERMAL_STEP_MS));
-			schedule_delayed_work(&mt6360_ramp_work,
-				mt6360_ramp_step_jiffies);
 		}
 		mutex_unlock(&mt6360_mutex);
 		return ret;
@@ -1527,9 +1456,10 @@ static int mt6360_set_driver(int set)
 
 static ssize_t mt6360_strobe_store(struct flashlight_arg arg)
 {
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	int ret, off_ret, release_ret;
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 	int scenario;
-	#endif
+#endif
 
 	mt6360_set_driver(1);
 	#ifdef OPLUS_FEATURE_CAMERA_COMMON
@@ -1545,15 +1475,13 @@ static ssize_t mt6360_strobe_store(struct flashlight_arg arg)
 			FLASHLIGHT_SCENARIO_CAMERA |
 			FLASHLIGHT_SCENARIO_COUPLE);
 	#endif
-	mt6360_set_level(arg.channel, arg.level);
-	mt6360_timeout_ms[arg.channel] = 0;
-
-	if (arg.level < 0)
-		mt6360_operate(arg.channel, MT6360_DISABLE);
-	else
-		mt6360_operate(arg.channel, MT6360_ENABLE);
-
-	msleep(arg.dur);
+	ret = mt6360_set_level(arg.channel, arg.level);
+	if (!ret && arg.level >= 0) {
+		mt6360_timeout_ms[arg.channel] = 0;
+		ret = mt6360_operate(arg.channel, MT6360_ENABLE);
+		if (!ret)
+			msleep(arg.dur);
+	}
 	if (arg.decouple)
 		mt6360_set_scenario(
 			FLASHLIGHT_SCENARIO_FLASHLIGHT |
@@ -1562,10 +1490,10 @@ static ssize_t mt6360_strobe_store(struct flashlight_arg arg)
 		mt6360_set_scenario(
 			FLASHLIGHT_SCENARIO_FLASHLIGHT |
 			FLASHLIGHT_SCENARIO_COUPLE);
-	mt6360_operate(arg.channel, MT6360_DISABLE);
-	mt6360_set_driver(0);
+	off_ret = mt6360_operate(arg.channel, MT6360_DISABLE);
+	release_ret = mt6360_set_driver(0);
 
-	return 0;
+	return ret ?: off_ret ?: release_ret;
 }
 
 static struct flashlight_operations mt6360_ops = {

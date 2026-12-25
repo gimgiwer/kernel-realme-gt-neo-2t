@@ -306,10 +306,13 @@ static __s16 mtk_ts_flashlight_volt_to_temp(__u32 dwVolt)
 	return flashlight_TMP;
 }
 
-static int get_hw_flashlight_temp(void)
+static int get_hw_flashlight_temp(int *temp_out)
 {
 	int val = 0;
 	int ret = 0, output;
+
+	if (IS_ERR_OR_NULL(thermistor_ch3))
+		return -ENODEV;
 
 	ret = iio_read_channel_processed(thermistor_ch3, &val);
 	mtkts_flashlight_dprintk("%s val=%d\n", __func__, val);
@@ -322,35 +325,52 @@ static int get_hw_flashlight_temp(void)
 	mtkts_flashlight_dprintk("APtery output mV = %d\n", val);
 	output = mtk_ts_flashlight_volt_to_temp(val);
 	mtkts_flashlight_dprintk("flashlight output temperature = %d\n", output);
-	return output;
+	*temp_out = output;
+	return 0;
 }
 
 static DEFINE_MUTEX(flashlight_lock);
 /*int ts_flashlight_at_boot_time = 0;*/
-int mtkts_flashlight_get_hw_temp(void)
+static int mtkts_flashlight_read_hw_temp(int *temp_mc)
 {
-	int t_ret = 0;
+	int t_raw = 0;
+	int ret;
 
 	mutex_lock(&flashlight_lock);
 
 	/* get HW AP temp (TSAP) */
 	/* cat /sys/class/power_supply/AP/AP_temp */
-	t_ret = get_hw_flashlight_temp();
-	t_ret = t_ret * 100;
+	ret = get_hw_flashlight_temp(&t_raw);
 
 	mutex_unlock(&flashlight_lock);
 
-	if (t_ret > 40000)	/* abnormal high temp */
-		mtkts_flashlight_dprintk("T_flashlight=%d\n", t_ret);
+	if (ret < 0)
+		return ret;
+
+	*temp_mc = t_raw * 100;
+
+	if (*temp_mc > 40000)	/* abnormal high temp */
+		mtkts_flashlight_dprintk("T_flashlight=%d\n", *temp_mc);
 
 	mtkts_flashlight_dprintk("[%s] T_flashlight, %d\n", __func__,
-									t_ret);
-	return t_ret;
+									*temp_mc);
+	return 0;
+}
+
+int mtkts_flashlight_get_hw_temp(void)
+{
+	int t_ret = 0;
+	int ret = mtkts_flashlight_read_hw_temp(&t_ret);
+
+	return ret < 0 ? ret : t_ret;
 }
 
 static int mtk_flashlight_get_temp(struct thermal_zone_device *thermal, int *t)
 {
-	*t = mtkts_flashlight_get_hw_temp();
+	int ret = mtkts_flashlight_read_hw_temp(t);
+
+	if (ret < 0)
+		return ret;
 
 	if ((int)*t > 52000)
 		mtkts_flashlight_dprintk("T=%d\n", (int)*t);

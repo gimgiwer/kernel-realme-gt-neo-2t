@@ -18,6 +18,8 @@
 #include <linux/seq_file.h>
 #include <uapi/linux/sched/types.h>
 #include <linux/sched_clock.h>
+#include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/log2.h>
 
 #include "hf_manager.h"
@@ -26,6 +28,24 @@
 static int major;
 static struct class *hf_manager_class;
 static struct task_struct *task;
+static int hf_last_lux;
+static u64 hf_last_lux_ns;
+
+bool hf_manager_get_last_lux(int *lux, u64 max_age_ms)
+{
+	u64 ts = READ_ONCE(hf_last_lux_ns);
+	u64 now;
+
+	if (!lux || !ts)
+		return false;
+	smp_rmb();
+	now = ktime_get_boot_ns();
+	if (now > ts && div_u64(now - ts, NSEC_PER_MSEC) > max_age_ms)
+		return false;
+	*lux = READ_ONCE(hf_last_lux);
+	return true;
+}
+EXPORT_SYMBOL_GPL(hf_manager_get_last_lux);
 
 struct coordinate {
 	int8_t sign[3];
@@ -193,6 +213,17 @@ static int hf_manager_io_report(struct hf_manager *manager,
 		pr_err_ratelimited("Report failed, %u exceed max\n",
 			event->sensor_type);
 		return 0;
+	}
+	if (event->sensor_type == SENSOR_TYPE_LIGHT &&
+	    event->action == DATA_ACTION &&
+	    event->word[0] >= 0) {
+		u64 now = ktime_get_boot_ns();
+		u64 ts = (event->timestamp > 0 && (u64)event->timestamp <= now) ?
+			 (u64)event->timestamp : now;
+
+		WRITE_ONCE(hf_last_lux, event->word[0]);
+		smp_wmb();
+		WRITE_ONCE(hf_last_lux_ns, ts);
 	}
 	return hf_manager_find_client(manager->core, event);
 }

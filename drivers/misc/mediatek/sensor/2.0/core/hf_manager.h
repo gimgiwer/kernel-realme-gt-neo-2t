@@ -172,5 +172,6 @@ int hf_client_poll_sensor_timeout(struct hf_client *client,
 		MAX_SCHEDULE_TIMEOUT)
 int hf_client_custom_cmd(struct hf_client *client,
 		uint8_t sensor_type, struct custom_cmd *cust_cmd);
+bool hf_manager_get_last_lux(int *lux, u64 max_age_ms);
 
 #endif

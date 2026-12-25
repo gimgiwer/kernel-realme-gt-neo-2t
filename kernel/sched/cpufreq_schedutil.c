@@ -77,7 +77,9 @@ struct sched_profile_params {
 	unsigned long little_cap_khz;
 	unsigned long mid_cap_khz;
 	unsigned long prime_cap_khz;
-	unsigned int  up_rate_delay_us;
+	unsigned int  up_rate_delay_little_us;
+	unsigned int  up_rate_delay_mid_us;
+	unsigned int  up_rate_delay_prime_us;
 	unsigned int  down_rate_delay_little_us;
 	unsigned int  down_rate_delay_mid_us;
 	unsigned int  down_rate_delay_prime_us;
@@ -88,34 +90,42 @@ static const struct sched_profile_params sched_profiles[SCHED_PROFILE_MAX] = {
 		.little_cap_khz            = 1625000, /* opp12: 906 mV plateau end, avoids 950 mV step */
 		.mid_cap_khz               = 1855000, /* opp10: 900 mV max, mid cores typically gated */
 		.prime_cap_khz             = 1998000, /* opp8: 875 mV floor, prevents ui jank at min */
-		.up_rate_delay_us          = 1000,
-		.down_rate_delay_little_us = 20000,
-		.down_rate_delay_mid_us    = 20000,
-		.down_rate_delay_prime_us  = 30000,
+		.up_rate_delay_little_us   = 1000,
+		.up_rate_delay_mid_us      = 2000,
+		.up_rate_delay_prime_us    = 3000,
+		.down_rate_delay_little_us = 15000,
+		.down_rate_delay_mid_us    = 10000,
+		.down_rate_delay_prime_us  = 10000,
 	},
 	[SCHED_PROFILE_POWERSAVING] = {
 		.little_cap_khz            = 1625000, /* opp12: reuse 906 mV anchor from super-save */
 		.mid_cap_khz               = 1985000, /* opp11: 950 mV limit, keeps 8-core path under 1 V */
 		.prime_cap_khz             = 2141000, /* opp9: 900 mV peak, next opp burns too much */
-		.up_rate_delay_us          = 1000,
-		.down_rate_delay_little_us = 20000,
-		.down_rate_delay_mid_us    = 30000,
-		.down_rate_delay_prime_us  = 30000,
+		.up_rate_delay_little_us   = 1000,
+		.up_rate_delay_mid_us      = 2000,
+		.up_rate_delay_prime_us    = 2500,
+		.down_rate_delay_little_us = 15000,
+		.down_rate_delay_mid_us    = 10000,
+		.down_rate_delay_prime_us  = 10000,
 	},
 	[SCHED_PROFILE_BALANCED] = {
 		.little_cap_khz            = 1800000, /* opp14: last opp under 1 V, next step poor scaling */
 		.mid_cap_khz               = 2354000, /* opp13: 1 V rail ceiling for mid cluster */
 		.prime_cap_khz             = 2463000, /* opp11: 956 mV sweet spot, avoids 1.12 V stock cost */
-		.up_rate_delay_us          = 500,
-		.down_rate_delay_little_us = 20000,
-		.down_rate_delay_mid_us    = 20000,
-		.down_rate_delay_prime_us  = 30000,
+		.up_rate_delay_little_us   = 500,
+		.up_rate_delay_mid_us      = 1500,
+		.up_rate_delay_prime_us    = 2000,
+		.down_rate_delay_little_us = 15000,
+		.down_rate_delay_mid_us    = 12000,
+		.down_rate_delay_prime_us  = 12000,
 	},
 	[SCHED_PROFILE_GT] = {
 		.little_cap_khz            = 0, /* no cap */
 		.mid_cap_khz               = 0, /* no cap */
 		.prime_cap_khz             = 0, /* no cap */
-		.up_rate_delay_us          = 250,
+		.up_rate_delay_little_us   = 250,
+		.up_rate_delay_mid_us      = 250,
+		.up_rate_delay_prime_us    = 250,
 		.down_rate_delay_little_us = 30000,
 		.down_rate_delay_mid_us    = 30000,
 		.down_rate_delay_prime_us  = 30000,
@@ -145,6 +155,8 @@ static void sugov_profile_rate_limits(int first_cpu, unsigned int prof,
 static void apply_sched_power_profile_locked(unsigned int profile)
 {
 #if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
+	static bool mid_cluster_parked;
+	bool want_park = (profile == SCHED_PROFILE_SUPER_POWERSAVING);
 	struct ppm_limit_data core_limit[3];
 #endif
 
@@ -154,14 +166,18 @@ static void apply_sched_power_profile_locked(unsigned int profile)
 	smp_store_release(&sched_power_profile, profile);
 
 #if IS_ENABLED(CONFIG_MTK_PPM) || IS_ENABLED(CONFIG_MACH_MT6893)
-	/* Parking the mid cluster cuts VPROC2 idle draw. */
-	core_limit[0].min = -1;
-	core_limit[0].max = -1;
-	core_limit[1].min = profile == SCHED_PROFILE_SUPER_POWERSAVING ? 0 : -1;
-	core_limit[1].max = core_limit[1].min;
-	core_limit[2].min = -1;
-	core_limit[2].max = -1;
-	mt_ppm_forcelimit_cpu_core(3, core_limit);
+	/* Only touch PPM core limits on Super Power Saving transitions so normal
+	 * Balanced/PowerSaving/GT switches do not clobber external PPM limits. */
+	if (want_park != mid_cluster_parked) {
+		core_limit[0].min = -1;
+		core_limit[0].max = -1;
+		core_limit[1].min = want_park ? 0 : -1;
+		core_limit[1].max = core_limit[1].min;
+		core_limit[2].min = -1;
+		core_limit[2].max = -1;
+		if (!mt_ppm_forcelimit_cpu_core(3, core_limit))
+			mid_cluster_parked = want_park;
+	}
 #endif
 
 	sugov_update_active_policies(profile);
@@ -1732,13 +1748,16 @@ static void sugov_profile_rate_limits(int first_cpu, unsigned int prof,
 	if (prof >= SCHED_PROFILE_MAX)
 		prof = SCHED_PROFILE_BALANCED;
 
-	*up_us = sched_profiles[prof].up_rate_delay_us;
-	if (first_cpu == 7)
+	if (first_cpu == 7) {
+		*up_us = sched_profiles[prof].up_rate_delay_prime_us;
 		*down_us = sched_profiles[prof].down_rate_delay_prime_us;
-	else if (first_cpu >= 4)
+	} else if (first_cpu >= 4) {
+		*up_us = sched_profiles[prof].up_rate_delay_mid_us;
 		*down_us = sched_profiles[prof].down_rate_delay_mid_us;
-	else
+	} else {
+		*up_us = sched_profiles[prof].up_rate_delay_little_us;
 		*down_us = sched_profiles[prof].down_rate_delay_little_us;
+	}
 }
 
 static int sugov_init(struct cpufreq_policy *policy)

@@ -118,7 +118,8 @@ static atomic_t binder_last_id;
 #ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
 /* ColorOS 17 uses this private proc ABI for binder UX tagging. */
 #define OPLUS_BINDER_UX_IOCTL 0x407a6900UL
-#define OPLUS_BINDER_UX_MAX_TID 32768
+#define OPLUS_BINDER_UX_SYSTEM_UID 1000
+#define OPLUS_BINDER_UX_SYSTEM_GID 1000
 
 struct oplus_binder_ux_request {
 	__s32 tid;
@@ -132,12 +133,12 @@ static bool binder_ux_access_allowed(void)
 	const kuid_t uid = current_euid();
 
 	return capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
-		uid_eq(uid, GLOBAL_SYSTEM_UID);
+		uid_eq(uid, KUIDT_INIT(OPLUS_BINDER_UX_SYSTEM_UID));
 }
 
 static int binder_ux_validate(int tid, int flag)
 {
-	if (tid < 1 || tid > OPLUS_BINDER_UX_MAX_TID)
+	if (tid < 1 || tid > PID_MAX_LIMIT)
 		return -ESRCH;
 	if (flag < 0 || flag > 2)
 		return -EINVAL;
@@ -183,7 +184,8 @@ static ssize_t binder_ux_flag_write(struct file *file, const char __user *ubuf,
 	if (copy_from_user(buf, ubuf, count))
 		return -EFAULT;
 	buf[count] = '\0';
-	if (sscanf(buf, "p %d, %d%n", &tid, &flag, &used) != 2)
+	if (sscanf(buf, "p %d %d%n", &tid, &flag, &used) != 2 &&
+	    sscanf(buf, "p %d, %d%n", &tid, &flag, &used) != 2)
 		return -EINVAL;
 	while (buf[used] == ' ' || buf[used] == '\t' || buf[used] == '\n')
 		used++;
@@ -217,15 +219,21 @@ static const struct file_operations binder_ux_flag_fops = {
 
 static int binder_ux_proc_init(void)
 {
+	struct proc_dir_entry *entry;
+
 	oplus_binder_proc_dir = proc_mkdir("oplus_binder", NULL);
 	if (!oplus_binder_proc_dir)
 		return -ENOMEM;
-	if (!proc_create("ux_flag", 0660, oplus_binder_proc_dir,
-			&binder_ux_flag_fops)) {
+	entry = proc_create("ux_flag", 0660, oplus_binder_proc_dir,
+			    &binder_ux_flag_fops);
+	if (!entry) {
 		remove_proc_entry("oplus_binder", NULL);
 		oplus_binder_proc_dir = NULL;
 		return -ENOMEM;
 	}
+	/* Allow system_server (gid 1000) to open ux_flag; binder_ux_access_allowed() guards ops. */
+	proc_set_user(entry, GLOBAL_ROOT_UID,
+		      KGIDT_INIT(OPLUS_BINDER_UX_SYSTEM_GID));
 	return 0;
 }
 #endif /* CONFIG_OPLUS_FEATURE_SCHED_ASSIST */

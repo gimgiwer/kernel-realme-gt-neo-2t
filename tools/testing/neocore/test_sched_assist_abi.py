@@ -13,7 +13,7 @@ def encode_write(tid: int, flag: int) -> bytes:
         raise OSError(errno.ESRCH, "invalid tid")
     if not 0 <= flag < 3:
         raise OSError(errno.EINVAL, "invalid flag")
-    return f"p {tid}, {flag}".encode("ascii")
+    return f"p {tid} {flag}".encode("ascii")
 
 
 def encode_ioctl(tid: int, flag: int) -> bytes:
@@ -25,7 +25,7 @@ def encode_ioctl(tid: int, flag: int) -> bytes:
 
 
 def test_write_format() -> None:
-    assert encode_write(42, 2) == b"p 42, 2"
+    assert encode_write(42, 2) == b"p 42 2"
 
 
 def test_ioctl_layout() -> None:

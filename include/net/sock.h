@@ -237,6 +237,7 @@ struct sock_common {
 	/* public: */
 };
 
+struct bpf_sk_storage;
 /**
   *	struct sock - network layer representation of sockets
   *	@__sk_common: shared layout with inet_timewait_sock
@@ -511,7 +512,11 @@ struct sock {
 	struct sock_reuseport __rcu	*sk_reuseport_cb;
 	struct rcu_head		sk_rcu;
 
+#ifdef CONFIG_BPF_SYSCALL
+	ANDROID_KABI_USE(1, struct bpf_sk_storage __rcu *sk_bpf_storage);
+#else
 	ANDROID_KABI_RESERVE(1);
+#endif
 	ANDROID_KABI_RESERVE(2);
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);

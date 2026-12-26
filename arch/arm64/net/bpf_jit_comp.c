@@ -686,6 +686,10 @@ emit_cond_jmp:
 		break;
 
 	/* ST: *(size *)(dst + off) = imm */
+	case BPF_ST | BPF_NOSPEC:
+		/* ARM64 uses the system-wide SSBD mitigation. */
+		break;
+
 	case BPF_ST | BPF_MEM | BPF_W:
 	case BPF_ST | BPF_MEM | BPF_H:
 	case BPF_ST | BPF_MEM | BPF_B:

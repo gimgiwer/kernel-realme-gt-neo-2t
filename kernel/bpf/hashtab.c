@@ -20,6 +20,7 @@
 #include "percpu_freelist.h"
 #include "bpf_lru_list.h"
 #include "map_in_map.h"
+#include "hash_batch.h"
 
 #define HTAB_CREATE_FLAG_MASK						\
 	(BPF_F_NO_PREALLOC | BPF_F_NO_COMMON_LRU | BPF_F_NUMA_NODE |	\
@@ -718,21 +719,12 @@ static bool fd_htab_map_needs_adjust(const struct bpf_htab *htab)
 	       BITS_PER_LONG == 64;
 }
 
-static u32 htab_size_value(const struct bpf_htab *htab, bool percpu)
-{
-	u32 size = htab->map.value_size;
-
-	if (percpu || fd_htab_map_needs_adjust(htab))
-		size = round_up(size, 8);
-	return size;
-}
-
 static struct htab_elem *alloc_htab_elem(struct bpf_htab *htab, void *key,
 					 void *value, u32 key_size, u32 hash,
 					 bool percpu, bool onallcpus,
 					 struct htab_elem *old_elem)
 {
-	u32 size = htab_size_value(htab, percpu);
+	u32 size = htab->map.value_size;
 	bool prealloc = htab_is_prealloc(htab);
 	struct htab_elem *l_new, **pl_new;
 	void __percpu *pptr;
@@ -771,10 +763,13 @@ static struct htab_elem *alloc_htab_elem(struct bpf_htab *htab, void *key,
 			l_new = ERR_PTR(-ENOMEM);
 			goto dec_count;
 		}
+		check_and_init_map_lock(&htab->map,
+					l_new->key + round_up(key_size, 8));
 	}
 
 	memcpy(l_new->key, key, key_size);
 	if (percpu) {
+		size = round_up(size, 8);
 		if (prealloc) {
 			pptr = htab_elem_get_ptr(l_new, key_size);
 		} else {
@@ -792,8 +787,13 @@ static struct htab_elem *alloc_htab_elem(struct bpf_htab *htab, void *key,
 
 		if (!prealloc)
 			htab_elem_set_ptr(l_new, key_size, pptr);
-	} else {
+	} else if (fd_htab_map_needs_adjust(htab)) {
+		size = round_up(size, 8);
 		memcpy(l_new->key + round_up(key_size, 8), value, size);
+	} else {
+		copy_map_value(&htab->map,
+			       l_new->key + round_up(key_size, 8),
+			       value);
 	}
 
 	l_new->hash = hash;
@@ -806,11 +806,11 @@ dec_count:
 static int check_flags(struct bpf_htab *htab, struct htab_elem *l_old,
 		       u64 map_flags)
 {
-	if (l_old && map_flags == BPF_NOEXIST)
+	if (l_old && (map_flags & ~BPF_F_LOCK) == BPF_NOEXIST)
 		/* elem already exists */
 		return -EEXIST;
 
-	if (!l_old && map_flags == BPF_EXIST)
+	if (!l_old && (map_flags & ~BPF_F_LOCK) == BPF_EXIST)
 		/* elem doesn't exist, cannot update it */
 		return -ENOENT;
 
@@ -850,6 +850,20 @@ static int htab_map_update_elem(struct bpf_map *map, void *key, void *value,
 	ret = check_flags(htab, l_old, map_flags);
 	if (ret)
 		goto err;
+
+	if (unlikely(l_old && (map_flags & BPF_F_LOCK))) {
+		/* first lookup without the bucket lock didn't find the element,
+		 * but second lookup with the bucket lock found it.
+		 * This case is highly unlikely, but has to be dealt with:
+		 * grab the element lock in addition to the bucket lock
+		 * and update element in place
+		 */
+		copy_map_value_locked(map,
+				      l_old->key + round_up(key_size, 8),
+				      value, false);
+		ret = 0;
+		goto err;
+	}
 
 	l_new = alloc_htab_elem(htab, key, value, key_size, hash, false, false,
 				l_old);
@@ -963,6 +977,31 @@ static int __htab_percpu_map_update_elem(struct bpf_map *map, void *key,
 	b = __select_bucket(htab, hash);
 	head = &b->head;
 
+	if (unlikely(map_flags & BPF_F_LOCK)) {
+		if (unlikely(!map_value_has_spin_lock(map)))
+			return -EINVAL;
+
+		/* find an element without taking the bucket lock */
+		l_old = lookup_nulls_elem_raw(head, hash, key, key_size,
+					      htab->n_buckets);
+		ret = check_flags(htab, l_old, map_flags);
+		if (ret)
+			return ret;
+
+		if (l_old) {
+			/* grab the element lock and update value in place */
+			copy_map_value_locked(map,
+					      l_old->key + round_up(key_size, 8),
+					      value, false);
+			return 0;
+		}
+
+		/* fall through, grab the bucket lock and lookup again.
+		 * 99.9% chance that the element won't be found,
+		 * but second lookup under lock has to be done.
+		 */
+	}
+
 	/* bpf_map_update_elem() can be called in_irq() */
 	raw_spin_lock_irqsave(&b->lock, flags);
 
@@ -1003,7 +1042,7 @@ static int __htab_lru_percpu_map_update_elem(struct bpf_map *map, void *key,
 	u32 key_size, hash;
 	int ret;
 
-	if (unlikely(map_flags > BPF_EXIST))
+	if (unlikely((map_flags & ~BPF_F_LOCK) > BPF_EXIST))
 		/* unknown flags */
 		return -EINVAL;
 
@@ -1100,6 +1139,118 @@ static int htab_map_delete_elem(struct bpf_map *map, void *key)
 
 	raw_spin_unlock_irqrestore(&b->lock, flags);
 	return ret;
+}
+
+/* The hash cursor is a bucket index. Never return or remove a partial
+ * bucket, since resuming at the next index would lose the remaining keys.
+ */
+int bpf_hash_map_lookup_batch(struct bpf_map *map,
+			      const struct bpf_hash_batch *attr,
+			      struct bpf_hash_batch __user *uattr,
+			      bool do_delete)
+{
+	struct bpf_htab *htab = container_of(map, struct bpf_htab, map);
+	void __user *in = u64_to_user_ptr(attr->in_batch);
+	void __user *out = u64_to_user_ptr(attr->out_batch);
+	void __user *ukeys = u64_to_user_ptr(attr->keys);
+	void __user *uvalues = u64_to_user_ptr(attr->values);
+	const u32 max_count = attr->count;
+	const size_t ks = map->key_size, vs = map->value_size;
+	u32 capacity = min_t(u32, max_count, 5);
+	u32 batch = 0, total = 0;
+	void *keys, *values;
+	int err = 0;
+
+	if (attr->flags || (attr->elem_flags & ~BPF_F_LOCK) ||
+	    (attr->elem_flags && !map_value_has_spin_lock(map)))
+		return -EINVAL;
+	if (!max_count)
+		return 0;
+	if (put_user(0, &uattr->count) ||
+	    (in && copy_from_user(&batch, in, sizeof(batch))))
+		return -EFAULT;
+	if (batch >= htab->n_buckets)
+		return -ENOENT;
+	if (!out || !ukeys || !uvalues)
+		return -EFAULT;
+
+alloc:
+	/* Size the scratch space by observed occupancy, not user capacity. */
+	keys = kvmalloc_array(capacity, ks, GFP_USER | __GFP_NOWARN);
+	values = kvmalloc_array(capacity, vs, GFP_USER | __GFP_NOWARN);
+	if (!keys || !values) {
+		err = -ENOMEM;
+		goto done;
+	}
+
+	for (; batch < htab->n_buckets; batch++) {
+		struct bucket *b = &htab->buckets[batch];
+		struct hlist_nulls_node *n;
+		struct htab_elem *l;
+		unsigned long flags;
+		u32 count = 0, i = 0;
+
+		cond_resched();
+		if (hlist_nulls_empty(&b->head))
+			continue;
+
+		preempt_disable();
+		__this_cpu_inc(bpf_prog_active);
+		rcu_read_lock();
+		raw_spin_lock_irqsave(&b->lock, flags);
+		hlist_nulls_for_each_entry(l, n, &b->head, hash_node)
+			count++;
+		if (count > max_count - total || count > capacity)
+			goto unlock;
+
+		hlist_nulls_for_each_entry_safe(l, n, &b->head, hash_node) {
+			void *src = l->key + round_up(ks, 8);
+			void *dst = values + i * vs;
+
+			memcpy(keys + i * ks, l->key, ks);
+			if (attr->elem_flags & BPF_F_LOCK)
+				copy_map_value_locked(map, dst, src, true);
+			else
+				copy_map_value(map, dst, src);
+			check_and_init_map_lock(map, dst);
+			if (do_delete) {
+				hlist_nulls_del_rcu(&l->hash_node);
+				free_htab_elem(htab, l);
+			}
+			i++;
+		}
+unlock:
+		raw_spin_unlock_irqrestore(&b->lock, flags);
+		rcu_read_unlock();
+		__this_cpu_dec(bpf_prog_active);
+		preempt_enable();
+
+		if (count > max_count - total) {
+			err = total ? 0 : -ENOSPC;
+			goto done;
+		}
+		if (count > capacity) {
+			kvfree(keys);
+			kvfree(values);
+			capacity = count;
+			goto alloc;
+		}
+		if (copy_to_user(ukeys + total * ks, keys, count * ks) ||
+		    copy_to_user(uvalues + total * vs, values, count * vs)) {
+			err = -EFAULT;
+			goto free;
+		}
+		total += count;
+	}
+	err = -ENOENT;
+done:
+	if (copy_to_user(out, &batch, sizeof(batch)) ||
+	    put_user(total, &uattr->count))
+		err = -EFAULT;
+free:
+	kvfree(keys);
+	kvfree(values);
+	return err;
 }
 
 static int htab_lru_map_delete_elem(struct bpf_map *map, void *key)

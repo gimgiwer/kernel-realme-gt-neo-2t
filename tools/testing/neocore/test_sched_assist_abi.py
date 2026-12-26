@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Host checks for the ColorOS 17 /proc/oplus_binder/ux_flag ABI."""
+
+import errno
+import struct
+
+IOCTL = 0x407A6900
+MAX_TID = 32768
+
+
+def encode_write(tid: int, flag: int) -> bytes:
+    if not 1 <= tid <= MAX_TID:
+        raise OSError(errno.ESRCH, "invalid tid")
+    if not 0 <= flag < 3:
+        raise OSError(errno.EINVAL, "invalid flag")
+    return f"p {tid}, {flag}".encode("ascii")
+
+
+def encode_ioctl(tid: int, flag: int) -> bytes:
+    if not 1 <= tid <= MAX_TID:
+        raise OSError(errno.ESRCH, "invalid tid")
+    if not 0 <= flag < 3:
+        raise OSError(errno.EINVAL, "invalid flag")
+    return struct.pack("<ii", tid, flag)
+
+
+def test_write_format() -> None:
+    assert encode_write(42, 2) == b"p 42, 2"
+
+
+def test_ioctl_layout() -> None:
+    assert IOCTL == 0x407A6900
+    assert encode_ioctl(42, 1) == b"*\x00\x00\x00\x01\x00\x00\x00"
+
+
+def test_rejects_invalid_values() -> None:
+    for tid in (0, MAX_TID + 1):
+        try:
+            encode_write(tid, 0)
+        except OSError as exc:
+            assert exc.errno == errno.ESRCH
+        else:
+            raise AssertionError("invalid tid accepted")
+    try:
+        encode_ioctl(42, 3)
+    except OSError as exc:
+        assert exc.errno == errno.EINVAL
+    else:
+        raise AssertionError("invalid flag accepted")

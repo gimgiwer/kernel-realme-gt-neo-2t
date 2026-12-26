@@ -63,6 +63,7 @@
 #include <linux/mutex.h>
 #include <linux/nsproxy.h>
 #include <linux/poll.h>
+#include <linux/proc_fs.h>
 #include <linux/debugfs.h>
 #include <linux/rbtree.h>
 #include <linux/sched/signal.h>
@@ -112,6 +113,122 @@ static DEFINE_SPINLOCK(binder_dead_nodes_lock);
 static struct dentry *binder_debugfs_dir_entry_root;
 static struct dentry *binder_debugfs_dir_entry_proc;
 static atomic_t binder_last_id;
+
+
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+/* ColorOS 17 uses this private proc ABI for binder UX tagging. */
+#define OPLUS_BINDER_UX_IOCTL 0x407a6900UL
+#define OPLUS_BINDER_UX_MAX_TID 32768
+
+struct oplus_binder_ux_request {
+	__s32 tid;
+	__s32 flag;
+};
+
+static struct proc_dir_entry *oplus_binder_proc_dir;
+
+static bool binder_ux_access_allowed(void)
+{
+	const kuid_t uid = current_euid();
+
+	return capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
+		uid_eq(uid, GLOBAL_SYSTEM_UID);
+}
+
+static int binder_ux_validate(int tid, int flag)
+{
+	if (tid < 1 || tid > OPLUS_BINDER_UX_MAX_TID)
+		return -ESRCH;
+	if (flag < 0 || flag > 2)
+		return -EINVAL;
+	return 0;
+}
+
+static int binder_ux_apply(int tid, int flag)
+{
+	struct task_struct *task;
+	int ret;
+
+	ret = binder_ux_validate(tid, flag);
+	if (ret)
+		return ret;
+	if (!binder_ux_access_allowed())
+		return -EPERM;
+
+	rcu_read_lock();
+	task = find_task_by_vpid(tid);
+	if (task)
+		get_task_struct(task);
+	rcu_read_unlock();
+	if (!task)
+		return -ESRCH;
+
+	/* 0 clears, 1 marks light UX, and 2 marks heavy UX. */
+	WRITE_ONCE(task->ux_state, flag == 0 ? 0 :
+		(flag == 1 ? SA_TYPE_LIGHT : SA_TYPE_HEAVY));
+	WRITE_ONCE(task->ux_depth, 0);
+	put_task_struct(task);
+	return 0;
+}
+
+static ssize_t binder_ux_flag_write(struct file *file, const char __user *ubuf,
+		size_t count, loff_t *ppos)
+{
+	char buf[32];
+	int tid, flag, used;
+	int ret;
+
+	if (!count || count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
+	if (sscanf(buf, "p %d, %d%n", &tid, &flag, &used) != 2)
+		return -EINVAL;
+	while (buf[used] == ' ' || buf[used] == '\t' || buf[used] == '\n')
+		used++;
+	if (buf[used] != '\0')
+		return -EINVAL;
+
+	ret = binder_ux_apply(tid, flag);
+	return ret ? ret : count;
+}
+
+static long binder_ux_flag_ioctl(struct file *file, unsigned int cmd,
+		unsigned long arg)
+{
+	struct oplus_binder_ux_request request;
+
+	if (cmd != OPLUS_BINDER_UX_IOCTL)
+		return -ENOTTY;
+	if (copy_from_user(&request, (void __user *)arg, sizeof(request)))
+		return -EFAULT;
+	return binder_ux_apply(request.tid, request.flag);
+}
+
+static const struct file_operations binder_ux_flag_fops = {
+	.owner = THIS_MODULE,
+	.write = binder_ux_flag_write,
+	.unlocked_ioctl = binder_ux_flag_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = binder_ux_flag_ioctl,
+#endif
+};
+
+static int binder_ux_proc_init(void)
+{
+	oplus_binder_proc_dir = proc_mkdir("oplus_binder", NULL);
+	if (!oplus_binder_proc_dir)
+		return -ENOMEM;
+	if (!proc_create("ux_flag", 0660, oplus_binder_proc_dir,
+			&binder_ux_flag_fops)) {
+		remove_proc_entry("oplus_binder", NULL);
+		oplus_binder_proc_dir = NULL;
+		return -ENOMEM;
+	}
+	return 0;
+}
+#endif /* CONFIG_OPLUS_FEATURE_SCHED_ASSIST */
 
 static int proc_show(struct seq_file *m, void *unused);
 DEFINE_SHOW_ATTRIBUTE(proc);
@@ -7210,6 +7327,12 @@ static int __init binder_init(void)
 	struct binder_device *device;
 	struct hlist_node *tmp;
 	char *device_names = NULL;
+
+#ifdef CONFIG_OPLUS_FEATURE_SCHED_ASSIST
+	ret = binder_ux_proc_init();
+	if (ret)
+		return ret;
+#endif
 
 	ret = binder_alloc_shrinker_init();
 	if (ret)

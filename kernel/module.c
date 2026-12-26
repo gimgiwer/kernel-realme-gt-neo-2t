@@ -1324,10 +1324,9 @@ static int check_version(const struct load_info *info,
 	return 1;
 
 bad_version:
-	pr_warn("%s: disagrees about version of symbol %s (tolerated)\n",
-	       info->name, symname);
-	add_taint_module(mod, TAINT_FORCED_MODULE, LOCKDEP_STILL_OK);
-	return 1;
+	pr_warn("%s: disagrees about version of symbol %s\n", info->name,
+		symname);
+	return 0;
 }
 
 static inline int check_modstruct_version(const struct load_info *info,

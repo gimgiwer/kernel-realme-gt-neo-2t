@@ -1232,6 +1232,15 @@ static int override_release(char __user *release, size_t len)
 {
 	int ret = 0;
 
+	/* Android 17 bpfloader expects the 5.10 ABI profile on this 4.19 board. */
+	{
+		const char *spoof = "5.10.246";
+		size_t copy = min_t(size_t, len, strlen(spoof) + 1);
+		if (copy_to_user(release, spoof, copy))
+			return -EFAULT;
+		return 0;
+	}
+
 	if (current->personality & UNAME26) {
 		const char *rest = UTS_RELEASE;
 		char buf[65] = { 0 };
@@ -1254,6 +1263,64 @@ static int override_release(char __user *release, size_t len)
 	return ret;
 }
 
+static bool coloros17_bpf_compat __ro_after_init;
+
+static int __init coloros17_bpf_setup(char *value)
+{
+	return kstrtobool(value, &coloros17_bpf_compat);
+}
+early_param("neocore.coloros17_bpf", coloros17_bpf_setup);
+
+static bool coloros17_apex_binary(const char *path, const char *apex,
+				 const char *binary)
+{
+	size_t len = strlen(apex);
+
+	if (strncmp(path, apex, len))
+		return false;
+
+	path += len;
+	if (*path == '@') {
+		path++;
+		if (!isdigit(*path))
+			return false;
+		while (isdigit(*path))
+			path++;
+	}
+
+	return !strcmp(path, binary);
+}
+
+static bool coloros17_bpf_service(void)
+{
+	struct file *exe;
+	char buf[128];
+	char *path;
+	bool match = false;
+
+	if (!coloros17_bpf_compat || current_user_ns() != &init_user_ns ||
+	    !uid_eq(current_euid(), GLOBAL_ROOT_UID))
+		return false;
+
+	exe = get_task_exe_file(current);
+	if (!exe)
+		return false;
+
+	if (sb_rdonly(file_inode(exe)->i_sb)) {
+		path = d_path(&exe->f_path, buf, sizeof(buf));
+		if (!IS_ERR(path))
+			match = !strcmp(path, "/system/bin/bpfloader") ||
+				!strcmp(path, "/system/bin/netd") ||
+				coloros17_apex_binary(path,
+					"/apex/com.android.tethering", "/bin/netbpfload") ||
+				coloros17_apex_binary(path,
+					"/apex/com.android.uprobestats", "/bin/uprobestatsbpfload");
+	}
+
+	fput(exe);
+	return match;
+}
+
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
 extern void susfs_spoof_uname(struct new_utsname* tmp);
 #endif
@@ -1267,6 +1334,9 @@ SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)
 	susfs_spoof_uname(&tmp);
 #endif
 	up_read(&uts_sem);
+	/* These binaries select the backported BPF interfaces by release. */
+	if (coloros17_bpf_service())
+		strscpy(tmp.release, "5.10.246", sizeof(tmp.release));
 	if (copy_to_user(name, &tmp, sizeof(tmp)))
 		return -EFAULT;
 

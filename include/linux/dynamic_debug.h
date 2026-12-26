@@ -269,6 +269,11 @@ do {								\
 #include <linux/string.h>
 #include <linux/errno.h>
 
+#if defined(CONFIG_MACH_MT6893) && defined(CONFIG_MODULES)
+__printf(2, 3)
+void __dynamic_pr_debug(struct _ddebug *descriptor, const char *fmt, ...);
+#endif
+
 static inline int ddebug_remove_module(const char *mod)
 {
 	return 0;

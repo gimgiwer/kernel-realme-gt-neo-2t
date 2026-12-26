@@ -3129,9 +3129,9 @@ static bool shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 			shrink_node_memcg(pgdat, memcg, sc, &lru_pages);
 			node_lru_pages += lru_pages;
 
-			shrink_slab_async_sucess = wakeup_shrink_slabd(sc->gfp_mask,
-							pgdat->node_id,
-							memcg, sc->priority, reclaim_state);
+			shrink_slab_async_sucess = global_reclaim(sc) &&
+				wakeup_shrink_slabd(sc->gfp_mask, pgdat->node_id,
+						    memcg, sc->priority);
 			if (unlikely(!shrink_slab_async_sucess))
 				shrink_slab(sc->gfp_mask, pgdat->node_id,
 							memcg, sc->priority);
@@ -3157,6 +3157,10 @@ static bool shrink_node(pg_data_t *pgdat, struct scan_control *sc)
 				break;
 			}
 		} while ((memcg = mem_cgroup_iter(root, memcg, &reclaim)));
+
+		/* Async credits belong to this node's global reclaim only. */
+		if (global_reclaim(sc))
+			sc->nr_reclaimed += async_shrink_slabd_reclaimed(pgdat->node_id);
 
 		if (reclaim_state) {
 			sc->nr_reclaimed += reclaim_state->reclaimed_slab;

@@ -234,6 +234,7 @@ static unsigned long damon_pa_apply_scheme(struct damon_ctx *ctx,
 		if (PageUnevictable(page)) {
 			putback_lru_page(page);
 		} else {
+			ClearPageActive(page);
 			list_add(&page->lru, &page_list);
 			put_page(page);
 		}

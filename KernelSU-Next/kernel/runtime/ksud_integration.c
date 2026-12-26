@@ -343,6 +343,9 @@ append_ksu_rc:
 		ksu_rc_pos += append_count;
 		if (ksu_rc_pos == ksu_rc_len) {
 			pr_info("read_proxy: append done\n");
+#ifndef KSU_KPROBES_HOOK
+			ksu_vfs_read_hook = false;
+#endif
 		}
 		ret += append_count;
 	}
@@ -376,6 +379,9 @@ append_ksu_rc:
 		ksu_rc_pos += append_count;
 		if (ksu_rc_pos == ksu_rc_len) {
 			pr_info("read_iter_proxy: append done\n");
+#ifndef KSU_KPROBES_HOOK
+			ksu_vfs_read_hook = false;
+#endif
 		}
 		ret += append_count;
 	}
@@ -442,14 +448,16 @@ static bool is_init_rc(struct file *fp)
 
 static void ksu_apply_init_rc_proxy(struct file *file)
 {
-    // we only process the first read
-    static bool rc_hooked = false;
-    if (rc_hooked) {
-        // we don't need these kprobe, unregister it!
-        stop_init_rc_hook();
-        return;
-    }
-    rc_hooked = true;
+#ifdef KSU_KPROBES_HOOK
+	/* Keep the kprobe path's one-shot unregister behavior. */
+	static bool rc_hooked;
+
+	if (rc_hooked) {
+		stop_init_rc_hook();
+		return;
+	}
+	rc_hooked = true;
+#endif
 
     // now we can sure that the init process is reading
     // `/system/etc/init/init.rc`
@@ -469,8 +477,20 @@ static void ksu_apply_init_rc_proxy(struct file *file)
     if (orig_read_iter) {
         fops_proxy.read_iter = read_iter_proxy;
     }
+	if (!orig_read && !orig_read_iter) {
+#ifndef KSU_KPROBES_HOOK
+		ksu_init_rc_hook = false;
+		ksu_vfs_read_hook = false;
+#endif
+		return;
+	}
     // replace the file_operations
     file->f_op = &fops_proxy;
+	// The proxy is installed on the trusted init.rc file. Further vfs reads
+	// must not inspect unrelated files while the proxy drains its suffix.
+#ifndef KSU_KPROBES_HOOK
+	ksu_init_rc_hook = false;
+#endif
 }
 
 void ksu_handle_sys_read(unsigned int fd)
@@ -769,84 +789,33 @@ int __maybe_unused ksu_handle_vfs_read(struct file **file_ptr, char __user **buf
     return 0;
 }
 
-#define STAT_NATIVE 0
-#define STAT_STAT64 1
-
-__attribute__((cold))
-static noinline void ksu_common_newfstat_ret(unsigned int fd_int, void **statbuf_ptr, 
-			const int type, const char *syscall_name)
+void ksu_handle_newfstat(unsigned int fd, struct kstat *stat)
 {
-	if (!is_init(current_cred()))
+	struct file *file;
+	loff_t physical_size;
+
+	if (likely(!ksu_vfs_read_hook) || !stat || !is_init(current_cred()))
 		return;
 
-	struct file *file = fget(fd_int);
+	file = fget(fd);
 	if (!file)
 		return;
-
 	if (!is_init_rc(file)) {
 		fput(file);
 		return;
 	}
+	physical_size = i_size_read(file_inode(file));
 	fput(file);
 
-	pr_info("%s: stat init.rc \n", syscall_name);
-
-	uintptr_t statbuf_ptr_local = (uintptr_t)*(void **)statbuf_ptr;
-	void __user *statbuf = (void __user *)statbuf_ptr_local;
-	if (!statbuf)
+	/* vfs_fstat() just filled this kstat. Reject an already-adjusted value. */
+	if (stat->size < 0 ||
+	    stat->size != physical_size ||
+	    stat->size > S64_MAX - (s64)ksu_rc_len)
 		return;
-
-	void __user *st_size_ptr;
-	long size, new_size;
-	size_t len;
-
-	st_size_ptr = statbuf + offsetof(struct stat, st_size);
-	len = sizeof(long);
-
-#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
-	if (type) {
-		st_size_ptr = statbuf + offsetof(struct stat64, st_size);
-		len = sizeof(long long);
-	}
-#endif
-
-	if (copy_from_user(&size, st_size_ptr, len)) {
-		pr_info("%s: read statbuf 0x%lx failed \n", syscall_name, (unsigned long)st_size_ptr);
-		return;
-	}
-
-	new_size = size + ksu_rc_len;
-	pr_info("%s: adding ksu_rc_len: %ld -> %ld \n", syscall_name, size, new_size);
-		
-	if (!copy_to_user(st_size_ptr, &new_size, len))
-		pr_info("%s: added ksu_rc_len \n", syscall_name);
-	else
-		pr_info("%s: add ksu_rc_len failed: statbuf 0x%lx \n", syscall_name, (unsigned long)st_size_ptr);
-	
-	return;
+	stat->size += ksu_rc_len;
 }
 
-void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr)
-{
-	if (likely(!ksu_vfs_read_hook))
-		return;
-
-	ksu_common_newfstat_ret(*fd, (void **)statbuf_ptr, STAT_NATIVE, "sys_newfstat");
-}
-
-#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)
-void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr)
-{
-
-	if (likely(!ksu_vfs_read_hook))
-		return;
-
-	// WARNING: LE-only!!!
-	ksu_common_newfstat_ret(*(unsigned int *)fd, (void **)statbuf_ptr, STAT_STAT64, "sys_fstat64");
-}
-#endif
-
-#endif
+#endif /* KSU_KPROBES_HOOK */
 
 void stop_init_rc_hook(void)
 {
@@ -855,6 +824,7 @@ void stop_init_rc_hook(void)
     pr_info("unregister init_rc_hook kprobe: %d!\n", ret);
 #else
 	ksu_init_rc_hook = false;
+	ksu_vfs_read_hook = false;
 	pr_info("stop init_rc_hook\n");
 #endif
 }

@@ -1974,16 +1974,14 @@ error:
 static int xgf_enter_est_runtime(int rpid, struct xgf_render *render,
 	unsigned long long *runtime, unsigned long long ts)
 {
-	int ret;
+	typeof(xgf_est_runtime_fp) estimate = READ_ONCE(xgf_est_runtime_fp);
 
-	WARN_ON(!xgf_est_runtime_fp);
+	if (!estimate) {
+		pr_warn_once("fpsgo: XGF runtime estimator unavailable\n");
+		return -ENOENT;
+	}
 
-	if (xgf_est_runtime_fp)
-		ret = xgf_est_runtime_fp(rpid, render, runtime, ts);
-	else
-		ret = -ENOENT;
-
-	return ret;
+	return estimate(rpid, render, runtime, ts);
 }
 
 static void xgf_get_runtime(pid_t tid, u64 *runtime)

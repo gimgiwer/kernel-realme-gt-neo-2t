@@ -6,6 +6,12 @@ case "$0" in
     *)  MODDIR="/data/adb/modules/rmx3357_neocore_companion" ;;
 esac
 
+# F.20 init already applies the boot settings and starts the Rust daemon.
+if [ -x /system_ext/bin/neocore-power-sync ] &&
+    grep -q '^service neocore_power_sync ' /system_ext/etc/init/init.rmx3357_defaults.rc 2>/dev/null; then
+    exit 0
+fi
+
 # Main system tuning and debloat (runs after boot completed)
 (
     while [ "$(getprop sys.boot_completed)" != "1" ]; do

@@ -6,6 +6,14 @@
 #   Power Saving         (global low_power=1)           -> 1 (Power Saving)
 #   Normal daily state                                  -> 2 (Balanced)
 
+if [ -x /system_ext/bin/neocore-power-sync ]; then
+    if [ "${1:-}" != "--sync-bt" ] &&
+        grep -q '^service neocore_power_sync ' /system_ext/etc/init/init.rmx3357_defaults.rc 2>/dev/null; then
+        exit 0
+    fi
+    exec /system_ext/bin/neocore-power-sync "$@"
+fi
+
 PROFILE_NODE="/proc/sys/kernel/sched_power_profile"
 GED_HAL_MARGIN_NODE="/sys/kernel/ged/hal/dvfs_margin_value"
 GPU_MARGIN_NODE="/sys/module/ged/parameters/gx_fb_dvfs_margin"

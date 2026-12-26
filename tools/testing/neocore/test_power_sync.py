@@ -224,6 +224,32 @@ printf() {
 
 
 class PowerSync(unittest.TestCase):
+    def test_embedded_service_owns_profiles_and_boot_tuning(self):
+        service = (MODULE / "service.sh").read_text().split("# Main system tuning")[0]
+        sync = (MODULE / "power_sync.sh").read_text().split("PROFILE_NODE=")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "system_ext"
+            binary = root / "bin/neocore-power-sync"
+            binary.parent.mkdir(parents=True)
+            binary.write_text('#!/bin/sh\necho "rust $*"\n')
+            binary.chmod(0o700)
+            rc = root / "etc/init/init.rmx3357_defaults.rc"
+            rc.parent.mkdir(parents=True)
+            rc.write_text("service neocore_power_sync /system_ext/bin/neocore-power-sync --boot-ready\n")
+
+            def start(script, *args):
+                code = script.replace("/system_ext/", "./system_ext/") + "\necho legacy"
+                return subprocess.check_output(
+                    ["/bin/sh", "-c", code, "test", *args], cwd=tmp, text=True
+                ).strip()
+
+            self.assertEqual(start(service), "")
+            self.assertEqual(start(sync, "--sync-bt"), "rust --sync-bt")
+            self.assertEqual(start(sync, "--boot-ready"), "")
+            binary.unlink()
+            self.assertEqual(start(service), "legacy")
+            self.assertEqual(start(sync), "legacy")
+
     def simulate(self, flags=(0, 0, 1), when="now", mode="normal", boot_profile=2):
         script = fixture()
         self.assertNotRegex(

@@ -344,6 +344,19 @@ static inline int mt6360_pmu_reg_test_bit(struct mt6360_pmu_info *mpi,
 	return 0;
 }
 
+/* A failed enable leaves the PMIC state ambiguous. Force both sinks off. */
+static void mt6360_fled_fail_closed(struct mt6360_pmu_fled_info *fi)
+{
+	int ret;
+
+	ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
+				     MT6360_FLCS1_EN_MASK | MT6360_FLCS2_EN_MASK |
+				     MT6360_FL_TORCH_MASK | MT6360_FL_STROBE_MASK);
+	if (ret < 0)
+		dev_err(fi->dev, "%s: failed to force FLED off: %d\n",
+			__func__, ret);
+}
+
 static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 				enum flashlight_mode mode)
 {
@@ -356,11 +369,17 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 	int ret;
 	bool hz_en = false, cfo_en = true;
 
+	mutex_lock(&fled_lock);
+
 	switch (mode) {
 	case FLASHLIGHT_MODE_FLASH:
 	case FLASHLIGHT_MODE_DUAL_FLASH:
 		ret = mt6360_pmu_reg_test_bit(fi->mpi, MT6360_PMU_CHG_CTRL1,
 					      MT6360_SHFT_HZ_EN, &hz_en);
+		if (ret < 0) {
+			mt6360_fled_fail_closed(fi);
+			goto out;
+		}
 		if (ret >= 0 && hz_en) {
 			dev_err(fi->dev, "%s WARNING\n", __func__);
 			dev_err(fi->dev, "%s set %s mode with HZ=1\n",
@@ -369,6 +388,10 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 
 		ret = mt6360_pmu_reg_test_bit(fi->mpi, MT6360_PMU_CHG_CTRL2,
 					      MT6360_SHFT_CFO_EN, &cfo_en);
+		if (ret < 0) {
+			mt6360_fled_fail_closed(fi);
+			goto out;
+		}
 		if (ret >= 0 && !cfo_en) {
 			dev_err(fi->dev, "%s WARNING\n", __func__);
 			dev_err(fi->dev, "%s set %s mode with CFO=0\n",
@@ -382,15 +405,16 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 	if (mode == FLASHLIGHT_MODE_DUAL_OFF ||
 	    mode == FLASHLIGHT_MODE_DUAL_TORCH ||
 	    mode == FLASHLIGHT_MODE_DUAL_FLASH) {
-		if (fi->id != MT6360_FLED1)
-			return -EINVAL;
+		if (fi->id != MT6360_FLED1) {
+			ret = -EINVAL;
+			goto out;
+		}
 		selected = channels;
 	}
 
-	mutex_lock(&fled_lock);
 	ret = mt6360_pmu_reg_read(fi->mpi, MT6360_PMU_FLED_EN);
 	if (ret < 0)
-		goto out;
+		goto fail_closed;
 	active = ret & channels;
 
 	switch (mode) {
@@ -400,6 +424,8 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 			selected |= controls;
 		ret = mt6360_pmu_reg_clr_bits(fi->mpi, MT6360_PMU_FLED_EN,
 					      selected);
+		if (ret < 0)
+			goto fail_closed;
 		goto out;
 	case FLASHLIGHT_MODE_TORCH:
 	case FLASHLIGHT_MODE_DUAL_TORCH:
@@ -424,7 +450,7 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 					      active ? MT6360_FL_STROBE_MASK :
 						       controls);
 		if (ret < 0)
-			goto out;
+			goto fail_closed;
 		if (control == MT6360_FL_STROBE_MASK)
 			udelay(400);
 		else
@@ -434,7 +460,7 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 	ret = mt6360_pmu_reg_set_bits(fi->mpi, MT6360_PMU_FLED_EN,
 				      selected | control);
 	if (ret < 0)
-		goto out;
+		goto fail_closed;
 	if (control == MT6360_FL_TORCH_MASK)
 		udelay(500);
 	else if (mode == FLASHLIGHT_MODE_FLASH)
@@ -442,6 +468,10 @@ static int mt6360_fled_set_mode(struct rt_fled_dev *fled,
 out:
 	mutex_unlock(&fled_lock);
 	return ret;
+
+fail_closed:
+	mt6360_fled_fail_closed(fi);
+	goto out;
 }
 
 static int mt6360_fled_get_mode(struct rt_fled_dev *fled)
@@ -544,6 +574,9 @@ static int mt6360_fled_set_timeout_level_sel(struct rt_fled_dev *fled,
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
 
+	if (selector < 0 || selector > MT6360_TCL_MAX)
+		return -EINVAL;
+
 	return mt6360_pmu_reg_update_bits(fi->mpi, fi->id == MT6360_FLED1 ?
 					  MT6360_PMU_FLED1_CTRL :
 					  MT6360_PMU_FLED2_CTRL,
@@ -556,6 +589,8 @@ static int mt6360_fled_set_strobe_timeout_sel(struct rt_fled_dev *fled,
 {
 	struct mt6360_pmu_fled_info *fi = to_fled_info(fled);
 
+	if (selector < 0 || selector > 74)
+		return -EINVAL;
 	if (fi->id == MT6360_FLED2) {
 		dev_err(fi->dev, "%s FLED2 not support set strobe timeout\n",
 			__func__);

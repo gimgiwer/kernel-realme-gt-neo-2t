@@ -110,6 +110,15 @@ MAKE_VARS=(
     STRIP="$LLVM_STRIP"
 )
 
+# The imported 4.19 vendor tree predates Clang's newer diagnostics. Clang 12
+# rejects the two newer warning names, so keep the workaround version-gated.
+CLANG_MAJOR="$($CLANG_CC --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)"
+if [[ "$CLANG_MAJOR" =~ ^[0-9]+$ ]] && (( CLANG_MAJOR >= 16 )); then
+    MAKE_VARS+=(KCFLAGS="${KCFLAGS:-} -Wno-error=unused-but-set-variable -Wno-error=unused-but-set-global -Wno-error=implicit-int")
+else
+    MAKE_VARS+=(KCFLAGS="${KCFLAGS:-} -Wno-error=implicit-int")
+fi
+
 # Mask removed ENGINE_* OpenSSL 3.5+ symbols when compiling host scripts/extract-cert and sign-file
 if [ -r /usr/include/openssl/engine.h ] && grep -q "OPENSSL_ENGINE_STUBS" /usr/include/openssl/engine.h 2>/dev/null; then
     MAKE_VARS+=(HOSTCFLAGS="${HOSTCFLAGS:+$HOSTCFLAGS }-DOPENSSL_ENGINE_STUBS")
@@ -124,11 +133,11 @@ if [ -d "$VENDOR_DIR" ] && [ -d "$PATCH_DIR" ]; then
         [ -e "$patch_file" ] || continue
         if [ -d "$VENDOR_DIR/.git" ] && git -C "$VENDOR_DIR" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
             echo "[=] Already applied (git): $(basename "$patch_file")"
-        elif patch -d "$VENDOR_DIR" -p1 --reverse --dry-run --silent --force < "$patch_file" >/dev/null 2>&1; then
+        elif patch -d "$VENDOR_DIR" -p1 --reverse --dry-run --silent --force --fuzz=3 < "$patch_file" >/dev/null 2>&1; then
             echo "[=] Already applied: $(basename "$patch_file")"
         else
             echo "[+] Applying vendor patch: $(basename "$patch_file")"
-            patch -d "$VENDOR_DIR" -p1 --forward --batch < "$patch_file"
+            patch -d "$VENDOR_DIR" -p1 --forward --batch --fuzz=3 < "$patch_file"
         fi
     done
     echo "::endgroup::"

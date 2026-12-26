@@ -589,6 +589,29 @@ out:
 	return dentry;
 }
 
+static ssize_t oneway_spam_detection_read(struct file *file, char __user *buf,
+					  size_t count, loff_t *pos)
+{
+	return simple_read_from_buffer(buf, count, pos, "1\n", 2);
+}
+
+static const struct file_operations oneway_spam_detection_fops = {
+	.read = oneway_spam_detection_read,
+	.llseek = default_llseek,
+};
+
+static int init_binder_features(struct super_block *sb)
+{
+	struct dentry *dir, *file;
+
+	dir = binderfs_create_dir(sb->s_root, "features");
+	if (IS_ERR(dir))
+		return PTR_ERR(dir);
+	file = binderfs_create_file(dir, "oneway_spam_detection",
+				    &oneway_spam_detection_fops, NULL);
+	return PTR_ERR_OR_ZERO(file);
+}
+
 static int init_binder_logs(struct super_block *sb)
 {
 	struct dentry *binder_logs_root_dir, *dentry, *proc_log_dir;
@@ -729,6 +752,10 @@ static int binderfs_fill_super(struct super_block *sb, void *data, int silent)
 		if (*name == ',')
 			name++;
 	}
+
+	ret = init_binder_features(sb);
+	if (ret)
+		return ret;
 
 	if (info->mount_opts.stats_mode == STATS_GLOBAL)
 		return init_binder_logs(sb);

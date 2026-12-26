@@ -42,6 +42,7 @@
 #define MT6360_CHANNEL_CH1 0
 #define MT6360_CHANNEL_CH2 1
 #define MT6360_CHANNEL_ALL 2
+#define MT6360_ALL_SINKS (BIT(MT6360_CHANNEL_CH1) | BIT(MT6360_CHANNEL_CH2))
 
 #define MT6360_NONE (-1)
 #define MT6360_DISABLE 0
@@ -86,19 +87,24 @@ static struct work_struct mt6360_work_ch1;
 static struct work_struct mt6360_work_ch2;
 static struct delayed_work mt6360_ramp_work;
 static struct delayed_work mt6360_thermal_work;
+static struct delayed_work mt6360_off_work;
 static struct thermal_zone_device *mt6360_thermal_tz;
 static struct hrtimer mt6360_timer_ch1;
 static struct hrtimer mt6360_timer_ch2;
 static unsigned int mt6360_timeout_ms[MT6360_CHANNEL_NUM];
+static bool mt6360_timer_armed[MT6360_CHANNEL_NUM];
 /* define usage count */
 static int use_count;
 static int fd_use_count;
 
 /* Smart torch session state (protected by mt6360_mutex). */
-static int mt6360_scenario;
+static unsigned int mt6360_camera_channels;
 static int mt6360_last_raw_ch1;
+static int mt6360_camera_raw = -1;
+static int mt6360_camera_level = -1;
 static bool mt6360_torch_active;
-static bool mt6360_disable_pending;
+static unsigned int mt6360_disable_pending;
+static int mt6360_active_mode[MT6360_CHANNEL_NUM];
 static bool mt6360_soft_start_active;
 static bool mt6360_soft_start_absorbed;
 static int mt6360_cur_raw;
@@ -537,7 +543,7 @@ static int mt6360_write_torch_ch1_locked(int raw)
 	return 0;
 }
 
-static int mt6360_set_level_ch1(int level, int torch_level)
+static int mt6360_set_level_ch1(int level, int torch_level, bool prepare)
 {
 	if (!mt6360_is_torch(level)) {
 		int raw_torch;
@@ -594,6 +600,10 @@ static int mt6360_set_level_ch1(int level, int torch_level)
 		raw_torch = mt6360_torch_level[level];
 #endif
 		raw_torch = clamp_t(int, raw_torch, 0, mt6360_max_torch_raw());
+		if (prepare) {
+			mt6360_camera_raw = raw_torch;
+			return 0;
+		}
 		return mt6360_write_torch_ch1_locked(raw_torch);
 	}
 	return 0;
@@ -687,7 +697,7 @@ static int mt6360_set_level(int channel, int level)
 		ret = -ENODEV;
 		goto out;
 	}
-	if (channel == MT6360_CHANNEL_CH1 && mt6360_disable_pending) {
+	if (mt6360_disable_pending & BIT(channel)) {
 		ret = -EBUSY;
 		goto out;
 	}
@@ -697,9 +707,18 @@ static int mt6360_set_level(int channel, int level)
 	if (ret)
 		goto out;
 	if (channel == MT6360_CHANNEL_CH1) {
-		ret = mt6360_set_level_ch1(level, torch_level);
-		if (!ret)
+		bool prepare =
+			(mt6360_torch_active || mt6360_camera_level >= 0) &&
+			(mt6360_camera_channels & BIT(channel));
+
+		ret = mt6360_set_level_ch1(level, torch_level, prepare);
+		if (!ret && prepare) {
+			mt6360_camera_level = level;
+			if (mt6360_is_torch(level))
+				mt6360_camera_raw = -1;
+		} else if (!ret) {
 			mt6360_level_ch1 = level;
+		}
 	} else {
 		ret = mt6360_set_level_ch2(level, torch_level);
 		if (!ret)
@@ -713,7 +732,6 @@ out:
 static void mt6360_torch_session_stop_locked(void)
 {
 	WRITE_ONCE(mt6360_torch_active, false);
-	mt6360_disable_pending = false;
 	mt6360_soft_start_active = false;
 	mt6360_soft_start_absorbed = false;
 	mt6360_ramp_retries = 0;
@@ -722,50 +740,150 @@ static void mt6360_torch_session_stop_locked(void)
 	cancel_delayed_work(&mt6360_thermal_work);
 }
 
-static int mt6360_set_scenario(int scenario)
+static void mt6360_timer_cancel(int channel)
 {
-	/* set decouple mode and scenario atomically under mt6360_mutex */
+	struct hrtimer *timer = channel == MT6360_CHANNEL_CH1 ?
+					&mt6360_timer_ch1 :
+					&mt6360_timer_ch2;
+
+	hrtimer_cancel(timer);
+	mt6360_timer_armed[channel] = false;
+}
+
+static int mt6360_set_voltage_locked(bool decrease)
+{
+	int ret;
+
+	if (is_decrease_voltage == decrease)
+		return 0;
+#if defined(CONFIG_MACH_MT6779)
+	ret = mt6360_high_voltage_supply(!decrease);
+#else
+	if (!flashlight_charger_consumer)
+		return -ENODEV;
+	ret = charger_manager_enable_high_voltage_charging(
+		flashlight_charger_consumer, !decrease);
+#endif
+	if (!ret)
+		is_decrease_voltage = decrease;
+	return ret;
+}
+
+static int mt6360_off_locked(int channel)
+{
+	unsigned int sinks =
+		channel == MT6360_CHANNEL_ALL ? MT6360_ALL_SINKS : BIT(channel);
+	int ret, i;
+
+	for (i = 0; i < MT6360_CHANNEL_NUM; i++)
+		if (sinks & BIT(i))
+			mt6360_timer_cancel(i);
+
+	ret = mt6360_disable(channel);
+	if (!ret) {
+		mt6360_disable_pending &= ~sinks;
+		for (i = 0; i < MT6360_CHANNEL_NUM; i++)
+			if (sinks & BIT(i))
+				mt6360_active_mode[i] = MT6360_DISABLE;
+		if (sinks & BIT(MT6360_CHANNEL_CH1))
+			mt6360_torch_session_stop_locked();
+		if (!mt6360_disable_pending) {
+			cancel_delayed_work(&mt6360_off_work);
+			if (!mt6360_camera_channels)
+				mt6360_set_voltage_locked(false);
+		}
+		return 0;
+	}
+
+	/* A failed timed OFF needs a retry even without a smart session. */
+	mt6360_disable_pending |= sinks;
+	if (sinks & BIT(MT6360_CHANNEL_CH1)) {
+		cancel_delayed_work(&mt6360_ramp_work);
+		mt6360_soft_start_active = false;
+		mt6360_target_raw = 0;
+		if (flashlight_dev_ch1 &&
+		    !flashlight_set_torch_brightness(flashlight_dev_ch1, 0))
+			mt6360_cur_raw = 0;
+	}
+	if ((sinks & BIT(MT6360_CHANNEL_CH2)) && flashlight_dev_ch2)
+		flashlight_set_torch_brightness(flashlight_dev_ch2, 0);
+	schedule_delayed_work(&mt6360_off_work,
+			      msecs_to_jiffies(MT6360_THERMAL_STEP_MS));
+	return ret;
+}
+
+static int mt6360_enable_fail_closed_locked(unsigned int sinks)
+{
+	int enable_ret = mt6360_enable();
+	int off_ret;
+	int channel;
+
+	if (!enable_ret)
+		return 0;
+
+	channel = sinks == MT6360_ALL_SINKS ? MT6360_CHANNEL_ALL :
+		(sinks & BIT(MT6360_CHANNEL_CH1) ? MT6360_CHANNEL_CH1 :
+		 MT6360_CHANNEL_CH2);
+	off_ret = mt6360_off_locked(channel);
+	if (off_ret)
+		pr_err("Enable failed (%d), OFF failed (%d), retry mask=%#x\n",
+		       enable_ret, off_ret, mt6360_disable_pending);
+	return enable_ret;
+}
+
+static void mt6360_off_work_fn(struct work_struct *work)
+{
 	mutex_lock(&mt6360_mutex);
-	WRITE_ONCE(mt6360_decouple_mode, scenario & FLASHLIGHT_SCENARIO_DECOUPLE_MASK);
-	WRITE_ONCE(mt6360_scenario, scenario);
+	if (mt6360_disable_pending) {
+		int channel = MT6360_CHANNEL_ALL;
+
+		if (mt6360_disable_pending == BIT(MT6360_CHANNEL_CH1))
+			channel = MT6360_CHANNEL_CH1;
+		else if (mt6360_disable_pending == BIT(MT6360_CHANNEL_CH2))
+			channel = MT6360_CHANNEL_CH2;
+		mt6360_off_locked(channel);
+	}
+	mutex_unlock(&mt6360_mutex);
+}
+
+static void mt6360_cancel_camera_level_locked(void)
+{
+	mt6360_camera_level = -1;
+	mt6360_camera_raw = -1;
+}
+
+static int mt6360_set_scenario(int channel, int scenario)
+{
+	int decouple = scenario & FLASHLIGHT_SCENARIO_DECOUPLE_MASK;
+	unsigned int channels = decouple ? BIT(channel) : MT6360_ALL_SINKS;
+	unsigned int next;
+	int ret = 0;
+
+	mutex_lock(&mt6360_mutex);
+	next = mt6360_camera_channels;
 	if (scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK)
-		mt6360_torch_session_stop_locked();
-	mutex_unlock(&mt6360_mutex);
+		next |= channels;
+	else
+		next &= ~channels;
 
-	/* notify charger to increase or decrease voltage */
-	if (!flashlight_charger_consumer) {
-		pr_info("Failed with no charger consumer handler.\n");
-		return -1;
+	/* Publish a camera request only after the shared charger accepts it. */
+	if (next || !mt6360_disable_pending) {
+		ret = mt6360_set_voltage_locked(!!next);
+		if (ret)
+			goto out;
 	}
-
-	mutex_lock(&mt6360_mutex);
-	if (scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK) {
-		if (!is_decrease_voltage) {
-			pr_info("Decrease voltage level.\n");
-#if defined(CONFIG_MACH_MT6779)
-			mt6360_high_voltage_supply(0);
-
-#else
-			charger_manager_enable_high_voltage_charging(
-				flashlight_charger_consumer, false);
-#endif
-			is_decrease_voltage = 1;
-		}
-	} else {
-		if (is_decrease_voltage) {
-			pr_info("Increase voltage level.\n");
-#if defined(CONFIG_MACH_MT6779)
-			mt6360_high_voltage_supply(1);
-#else
-			charger_manager_enable_high_voltage_charging(
-				flashlight_charger_consumer, true);
-#endif
-			is_decrease_voltage = 0;
-		}
+	if ((mt6360_camera_channels & ~next) & BIT(MT6360_CHANNEL_CH1)) {
+		mt6360_cancel_camera_level_locked();
+		if (mt6360_torch_active &&
+		    !(mt6360_disable_pending & BIT(MT6360_CHANNEL_CH1)))
+			schedule_delayed_work(&mt6360_ramp_work,
+					      mt6360_ramp_step_jiffies);
 	}
+	mt6360_camera_channels = next;
+	mt6360_decouple_mode = decouple;
+out:
 	mutex_unlock(&mt6360_mutex);
-
-	return 0;
+	return ret;
 }
 
 static void mt6360_ramp_work_fn(struct work_struct *work)
@@ -773,11 +891,15 @@ static void mt6360_ramp_work_fn(struct work_struct *work)
 	int eff, next_raw;
 
 	mutex_lock(&mt6360_mutex);
-	if (!mt6360_torch_active || !flashlight_dev_ch1) {
+	if (!mt6360_torch_active || !flashlight_dev_ch1 ||
+	    (mt6360_disable_pending & BIT(MT6360_CHANNEL_CH1))) {
 		mutex_unlock(&mt6360_mutex);
 		return;
 	}
 	eff = min(mt6360_target_raw, mt6360_thermal_cap_raw);
+	/* Allow derating until the camera has successfully taken over. */
+	if (mt6360_camera_channels & BIT(MT6360_CHANNEL_CH1))
+		eff = min(eff, mt6360_cur_raw);
 	if (mt6360_cur_raw == eff) {
 		mt6360_ramp_retries = 0;
 		mutex_unlock(&mt6360_mutex);
@@ -808,9 +930,14 @@ static void mt6360_thermal_work_fn(struct work_struct *work)
 	int temp = 0, ret = -ENODEV;
 	u32 gen;
 
-	if (!READ_ONCE(mt6360_torch_active))
+	mutex_lock(&mt6360_mutex);
+	if (!mt6360_torch_active ||
+	    (mt6360_disable_pending & BIT(MT6360_CHANNEL_CH1))) {
+		mutex_unlock(&mt6360_mutex);
 		return;
-	gen = READ_ONCE(mt6360_session_gen);
+	}
+	gen = mt6360_session_gen;
+	mutex_unlock(&mt6360_mutex);
 
 	/* Read thermal zone outside mt6360_mutex to avoid thermal/IIO lock inversion. */
 	tz = READ_ONCE(mt6360_thermal_tz);
@@ -827,14 +954,7 @@ static void mt6360_thermal_work_fn(struct work_struct *work)
 		mutex_unlock(&mt6360_mutex);
 		return;
 	}
-	if (mt6360_disable_pending) {
-		if (!mt6360_disable(READ_ONCE(mt6360_decouple_mode) ?
-				    MT6360_CHANNEL_CH1 : MT6360_CHANNEL_ALL)) {
-			mt6360_torch_session_stop_locked();
-		} else {
-			schedule_delayed_work(&mt6360_thermal_work,
-					      msecs_to_jiffies(MT6360_THERMAL_POLL_MS));
-		}
+	if (mt6360_disable_pending & BIT(MT6360_CHANNEL_CH1)) {
 		mutex_unlock(&mt6360_mutex);
 		return;
 	}
@@ -896,12 +1016,24 @@ static int mt6360_init(void)
 
 	/* clear decouple mode */
 	mt6360_decouple_mode = FLASHLIGHT_SCENARIO_COUPLE;
-	mt6360_scenario = 0;
-
-	/* clear charger status */
-	is_decrease_voltage = 0;
+	mt6360_camera_channels = 0;
+	mt6360_cancel_camera_level_locked();
 
 	return 0;
+}
+
+static void mt6360_timer_start(int channel, ktime_t start)
+{
+	struct hrtimer *timer = channel == MT6360_CHANNEL_CH1 ?
+					&mt6360_timer_ch1 :
+					&mt6360_timer_ch2;
+	unsigned int timeout = mt6360_timeout_ms[channel];
+
+	if (timeout) {
+		mt6360_timer_armed[channel] = true;
+		hrtimer_start(timer, ktime_add_ms(start, timeout),
+			      HRTIMER_MODE_ABS);
+	}
 }
 
 /* flashlight uninit */
@@ -909,25 +1041,24 @@ static int mt6360_uninit(void)
 {
 	int ret;
 
-	/* mt6360_uninit() is called under mt6360_mutex from mt6360_set_driver(). */
-	mt6360_torch_session_stop_locked();
-
 	/* clear flashlight state */
 	mt6360_en_ch1 = MT6360_NONE;
 	mt6360_en_ch2 = MT6360_NONE;
 
 	/* clear decouple mode */
 	mt6360_decouple_mode = FLASHLIGHT_SCENARIO_COUPLE;
-	mt6360_scenario = 0;
+	mt6360_camera_channels = 0;
+	mt6360_cancel_camera_level_locked();
 
-	/* clear charger status */
-	is_decrease_voltage = 0;
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	ret = mt6360_disable(MT6360_CHANNEL_ALL);
-	#else
-	ret = mt6360_disable(MT6360_CHANNEL_CH1);
-	ret |= mt6360_disable(MT6360_CHANNEL_CH2);
-	#endif
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	ret = mt6360_off_locked(MT6360_CHANNEL_ALL);
+#else
+	ret = mt6360_off_locked(MT6360_CHANNEL_CH1);
+	if (!ret)
+		ret = mt6360_off_locked(MT6360_CHANNEL_CH2);
+	else
+		mt6360_off_locked(MT6360_CHANNEL_CH2);
+#endif
 
 	return ret;
 }
@@ -940,24 +1071,20 @@ static void mt6360_work_disable_ch1(struct work_struct *data)
 {
 	pr_debug("ht work queue callback\n");
 	mutex_lock(&mt6360_mutex);
-	cancel_delayed_work(&mt6360_ramp_work);
-	if (!mt6360_disable(MT6360_CHANNEL_CH1)) {
-		mt6360_torch_session_stop_locked();
-	} else if (mt6360_torch_active) {
-		mt6360_disable_pending = true;
-		mt6360_soft_start_active = false;
-		mt6360_target_raw = 0;
-		if (flashlight_dev_ch1 &&
-		    !flashlight_set_torch_brightness(flashlight_dev_ch1, 0))
-			mt6360_cur_raw = 0;
-	}
+	if (mt6360_timer_armed[MT6360_CHANNEL_CH1] &&
+	    !hrtimer_is_queued(&mt6360_timer_ch1))
+		mt6360_off_locked(MT6360_CHANNEL_CH1);
 	mutex_unlock(&mt6360_mutex);
 }
 
 static void mt6360_work_disable_ch2(struct work_struct *data)
 {
 	pr_debug("lt work queue callback\n");
-	mt6360_disable(MT6360_CHANNEL_CH2);
+	mutex_lock(&mt6360_mutex);
+	if (mt6360_timer_armed[MT6360_CHANNEL_CH2] &&
+	    !hrtimer_is_queued(&mt6360_timer_ch2))
+		mt6360_off_locked(MT6360_CHANNEL_CH2);
+	mutex_unlock(&mt6360_mutex);
 }
 
 static enum hrtimer_restart mt6360_timer_func_ch1(struct hrtimer *timer)
@@ -972,69 +1099,38 @@ static enum hrtimer_restart mt6360_timer_func_ch2(struct hrtimer *timer)
 	return HRTIMER_NORESTART;
 }
 
-static int mt6360_timer_start(int channel, ktime_t ktime)
-{
-	if (channel == MT6360_CHANNEL_CH1)
-		hrtimer_start(&mt6360_timer_ch1, ktime, HRTIMER_MODE_REL);
-	else if (channel == MT6360_CHANNEL_CH2)
-		hrtimer_start(&mt6360_timer_ch2, ktime, HRTIMER_MODE_REL);
-	else {
-		pr_info("Error channel\n");
-		return -1;
-	}
-
-	return 0;
-}
-
-static int mt6360_timer_cancel(int channel)
-{
-	if (channel == MT6360_CHANNEL_CH1)
-		hrtimer_cancel(&mt6360_timer_ch1);
-	else if (channel == MT6360_CHANNEL_CH2)
-		hrtimer_cancel(&mt6360_timer_ch2);
-	else {
-		pr_info("Error channel\n");
-		return -1;
-	}
-
-	return 0;
-}
-
 /******************************************************************************
  * Flashlight operation wrapper function
  *****************************************************************************/
 static int mt6360_operate(int channel, int enable)
 {
-	ktime_t ktime;
-	unsigned int s;
-	unsigned int ns;
-	int decouple = READ_ONCE(mt6360_decouple_mode);
+	int decouple, ret = 0;
 
+	mutex_lock(&mt6360_mutex);
+	decouple = mt6360_decouple_mode;
 	/* setup enable/disable */
 	if (channel == MT6360_CHANNEL_CH1) {
+		int level = mt6360_camera_level >= 0 ? mt6360_camera_level :
+						       mt6360_level_ch1;
+
 		mt6360_en_ch1 = enable;
-		if (mt6360_en_ch1)
-			if (mt6360_is_torch(mt6360_level_ch1))
-				mt6360_en_ch1 = MT6360_ENABLE_FLASH;
+		if (enable && mt6360_is_torch(level))
+			mt6360_en_ch1 = MT6360_ENABLE_FLASH;
 	} else if (channel == MT6360_CHANNEL_CH2) {
 		mt6360_en_ch2 = enable;
 		if (mt6360_en_ch2)
 			if (mt6360_is_torch(mt6360_level_ch2))
 				mt6360_en_ch2 = MT6360_ENABLE_FLASH;
 	} else {
-		pr_info("Error channel\n");
-		return -1;
+		mutex_unlock(&mt6360_mutex);
+		return -EINVAL;
 	}
 
-	/* decouple mode */
 	if (decouple) {
-		if (channel == MT6360_CHANNEL_CH1) {
+		if (channel == MT6360_CHANNEL_CH1)
 			mt6360_en_ch2 = MT6360_DISABLE;
-			mt6360_timeout_ms[MT6360_CHANNEL_CH2] = 0;
-		} else if (channel == MT6360_CHANNEL_CH2) {
+		else
 			mt6360_en_ch1 = MT6360_DISABLE;
-			mt6360_timeout_ms[MT6360_CHANNEL_CH1] = 0;
-		}
 	}
 
 	pr_debug("en_ch(%d,%d), decouple:%d\n",
@@ -1042,47 +1138,46 @@ static int mt6360_operate(int channel, int enable)
 
 	/* operate flashlight and setup timer */
 	if ((mt6360_en_ch1 != MT6360_NONE) && (mt6360_en_ch2 != MT6360_NONE)) {
-		bool affects_ch1 = !decouple || (channel == MT6360_CHANNEL_CH1);
-		int ret = 0;
+		unsigned int sinks = decouple ? BIT(channel) : MT6360_ALL_SINKS;
+		bool affects_ch1 = sinks & BIT(MT6360_CHANNEL_CH1);
+		int mode = (mt6360_en_ch1 == MT6360_ENABLE_FLASH ||
+			    mt6360_en_ch2 == MT6360_ENABLE_FLASH) ?
+				   MT6360_ENABLE_FLASH :
+				   MT6360_ENABLE_TORCH;
+		int i;
 
-		if ((mt6360_en_ch1 == MT6360_DISABLE) &&
-				(mt6360_en_ch2 == MT6360_DISABLE)) {
-			if (affects_ch1) {
-				mutex_lock(&mt6360_mutex);
-				cancel_delayed_work(&mt6360_ramp_work);
-				ret = mt6360_disable(decouple ?
-					MT6360_CHANNEL_CH1 : MT6360_CHANNEL_ALL);
-				if (!ret) {
-					mt6360_torch_session_stop_locked();
-				} else if (mt6360_torch_active) {
-					/* Prevent ramping back ON; retry disable in thermal_work. */
-					mt6360_disable_pending = true;
-					mt6360_soft_start_active = false;
-					mt6360_target_raw = 0;
-					if (flashlight_dev_ch1 &&
-					    !flashlight_set_torch_brightness(flashlight_dev_ch1, 0))
-						mt6360_cur_raw = 0;
-				}
-				mutex_unlock(&mt6360_mutex);
-				mt6360_timer_cancel(MT6360_CHANNEL_CH1);
-				if (!decouple)
-					mt6360_timer_cancel(MT6360_CHANNEL_CH2);
-			} else {
-				ret = mt6360_disable(MT6360_CHANNEL_CH2);
-				mt6360_timer_cancel(MT6360_CHANNEL_CH2);
-			}
-		} else if (affects_ch1 &&
-			   mt6360_en_ch1 == MT6360_ENABLE_TORCH &&
-			   mt6360_en_ch2 == MT6360_DISABLE &&
-			   !mt6360_timeout_ms[MT6360_CHANNEL_CH1] &&
-			   !(READ_ONCE(mt6360_scenario) & FLASHLIGHT_SCENARIO_CAMERA_MASK)) {
-			mutex_lock(&mt6360_mutex);
-			if (mt6360_scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK) {
-				mt6360_torch_session_stop_locked();
-				ret = mt6360_enable();
-			} else if (!flashlight_dev_ch1) {
+		if (mt6360_en_ch1 == MT6360_DISABLE &&
+		    mt6360_en_ch2 == MT6360_DISABLE) {
+			ret = mt6360_off_locked(decouple ? channel :
+							   MT6360_CHANNEL_ALL);
+			goto done;
+		}
+		if (mt6360_disable_pending & sinks) {
+			ret = -EBUSY;
+			goto done;
+		}
+		if (mt6360_camera_channels & sinks) {
+			ret = mt6360_set_voltage_locked(true);
+			if (ret)
+				goto done;
+		}
+
+		/* Release only our sinks before switching the shared mode. */
+		for (i = 0; i < MT6360_CHANNEL_NUM; i++) {
+			if (!(sinks & BIT(i)) || !mt6360_active_mode[i] ||
+			    mt6360_active_mode[i] == mode)
+				continue;
+			ret = mt6360_off_locked(i);
+			if (ret)
+				goto done;
+		}
+		if (affects_ch1 && mt6360_en_ch1 == MT6360_ENABLE_TORCH &&
+		    mt6360_en_ch2 == MT6360_DISABLE &&
+		    !mt6360_timeout_ms[MT6360_CHANNEL_CH1] &&
+		    !(mt6360_camera_channels & BIT(MT6360_CHANNEL_CH1))) {
+			if (!flashlight_dev_ch1) {
 				ret = -ENODEV;
-			} else if (!mt6360_torch_active || mt6360_disable_pending) {
+			} else if (!mt6360_torch_active) {
 				int max_raw = mt6360_max_torch_raw();
 				int lux = 0;
 				bool dark = hf_manager_get_last_lux(&lux,
@@ -1098,9 +1193,8 @@ static int mt6360_operate(int channel, int enable)
 				/* Never enable LED at stale brightness or clobber state on I2C failure. */
 				ret = flashlight_set_torch_brightness(flashlight_dev_ch1, 0);
 				if (!ret)
-					ret = mt6360_enable();
+					ret = mt6360_enable_fail_closed_locked(sinks);
 				if (!ret) {
-					mt6360_disable_pending = false;
 					mt6360_soft_start_active = dark;
 					mt6360_soft_start_absorbed = false;
 					mt6360_target_raw = target_raw;
@@ -1119,42 +1213,89 @@ static int mt6360_operate(int channel, int enable)
 						msecs_to_jiffies(MT6360_THERMAL_POLL_MS));
 				}
 			}
-			mutex_unlock(&mt6360_mutex);
 		} else {
-			if (affects_ch1) {
-				mutex_lock(&mt6360_mutex);
-				mt6360_torch_session_stop_locked();
-				mutex_unlock(&mt6360_mutex);
+			ktime_t start = ktime_get();
+
+			if (affects_ch1 &&
+			    mt6360_en_ch1 == MT6360_ENABLE_TORCH &&
+			    mt6360_camera_raw >= 0) {
+				int raw = min(mt6360_camera_raw,
+					      mt6360_thermal_cap_raw);
+
+				if (mt6360_torch_active)
+					ret = mt6360_off_locked(
+						MT6360_CHANNEL_CH1);
+				if (!ret)
+					ret = flashlight_set_torch_brightness(
+						flashlight_dev_ch1, raw);
 			}
-			if (mt6360_timeout_ms[MT6360_CHANNEL_CH1] &&
-				mt6360_en_ch1 != MT6360_DISABLE) {
-				s = mt6360_timeout_ms[MT6360_CHANNEL_CH1] /
-					1000;
-				ns = mt6360_timeout_ms[MT6360_CHANNEL_CH1] %
-					1000 * 1000000;
-				ktime = ktime_set(s, ns);
-				mt6360_timer_start(MT6360_CHANNEL_CH1, ktime);
+			if (!ret)
+				ret = mt6360_enable_fail_closed_locked(sinks);
+			if (!ret) {
+				if (mt6360_en_ch1 && mt6360_camera_level >= 0) {
+					mt6360_level_ch1 = mt6360_camera_level;
+					mt6360_cancel_camera_level_locked();
+				}
+				if (affects_ch1)
+					mt6360_torch_session_stop_locked();
+				if (mt6360_en_ch1 != MT6360_DISABLE)
+					mt6360_timer_start(MT6360_CHANNEL_CH1,
+							   start);
+				if (mt6360_en_ch2 != MT6360_DISABLE)
+					mt6360_timer_start(MT6360_CHANNEL_CH2,
+							   start);
 			}
-			if (mt6360_timeout_ms[MT6360_CHANNEL_CH2] &&
-				mt6360_en_ch2 != MT6360_DISABLE) {
-				s = mt6360_timeout_ms[MT6360_CHANNEL_CH2] /
-					1000;
-				ns = mt6360_timeout_ms[MT6360_CHANNEL_CH2] %
-					1000 * 1000000;
-				ktime = ktime_set(s, ns);
-				mt6360_timer_start(MT6360_CHANNEL_CH2, ktime);
-			}
-			ret = mt6360_enable();
 		}
 
+		if (!ret) {
+			if (sinks & BIT(MT6360_CHANNEL_CH1))
+				mt6360_active_mode[MT6360_CHANNEL_CH1] =
+					mt6360_en_ch1 ? mode : MT6360_DISABLE;
+			if (sinks & BIT(MT6360_CHANNEL_CH2))
+				mt6360_active_mode[MT6360_CHANNEL_CH2] =
+					mt6360_en_ch2 ? mode : MT6360_DISABLE;
+		}
+done:
 		/* clear flashlight state */
 		mt6360_en_ch1 = MT6360_NONE;
 		mt6360_en_ch2 = MT6360_NONE;
-		if (ret < 0)
-			return ret;
 	}
 
-	return 0;
+	mutex_unlock(&mt6360_mutex);
+	return ret;
+}
+
+static int mt6360_set_timeout(int channel, int timeout)
+{
+	int ch1, ch2, ret = 0;
+
+	mutex_lock(&mt6360_mutex);
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
+	Oplus2Channel_set_timeout_custom(mt6360_timeout_ms, channel, timeout,
+					 &ch1, &ch2);
+#else
+	ch1 = channel == MT6360_CHANNEL_CH1 ? timeout : mt6360_timeout_ms[0];
+	ch2 = channel == MT6360_CHANNEL_CH2 ? timeout : mt6360_timeout_ms[1];
+#endif
+	mt6360_timeout_ms[MT6360_CHANNEL_CH1] = ch1;
+	mt6360_timeout_ms[MT6360_CHANNEL_CH2] = ch2;
+	/* Do not lose an expired OFF or leave an old timed torch unguarded. */
+	if (!ch1 && mt6360_timer_armed[MT6360_CHANNEL_CH1])
+		ret = mt6360_off_locked(MT6360_CHANNEL_CH1);
+	if (!ch2 && mt6360_timer_armed[MT6360_CHANNEL_CH2]) {
+		int second = mt6360_off_locked(MT6360_CHANNEL_CH2);
+
+		if (!ret)
+			ret = second;
+	}
+	mutex_unlock(&mt6360_mutex);
+
+	/* Drain expired work outside the mutex without cancelling a new timer. */
+	if (!ch1)
+		flush_work(&mt6360_work_ch1);
+	if (!ch2)
+		flush_work(&mt6360_work_ch2);
+	return ret;
 }
 
 /******************************************************************************
@@ -1166,8 +1307,6 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 	int channel;
 	int ret;
 #ifdef OPLUS_FEATURE_CAMERA_COMMON
-	int ch1_timeout = 0;
-	int ch2_timeout = 0;
 	int ch1_duty    = 0;
 	int ch2_duty    = 0;
 	int ch1_status  = 0;
@@ -1192,29 +1331,9 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_TIME_OUT_TIME_MS:
 		pr_debug("FLASH_IOC_SET_TIME_OUT_TIME_MS(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		#ifdef OPLUS_FEATURE_CAMERA_COMMON
-		Oplus2Channel_set_timeout_custom(mt6360_timeout_ms, channel, fl_arg->arg, &ch1_timeout, &ch2_timeout);
-		mt6360_timeout_ms[MT6360_CHANNEL_CH1] = ch1_timeout;
-		mt6360_timeout_ms[MT6360_CHANNEL_CH2] = ch2_timeout;
-		if (!ch1_timeout) {
-			mt6360_timer_cancel(MT6360_CHANNEL_CH1);
-			cancel_work_sync(&mt6360_work_ch1);
-		}
-		if (!ch2_timeout) {
-			mt6360_timer_cancel(MT6360_CHANNEL_CH2);
-			cancel_work_sync(&mt6360_work_ch2);
-		}
-		#else
-		mt6360_timeout_ms[channel] = fl_arg->arg;
-		if (!mt6360_timeout_ms[channel]) {
-			mt6360_timer_cancel(channel);
-			if (channel == MT6360_CHANNEL_CH1)
-				cancel_work_sync(&mt6360_work_ch1);
-			else
-				cancel_work_sync(&mt6360_work_ch2);
-		}
-		#endif
-		break;
+		if (fl_arg->arg < 0)
+			return -EINVAL;
+		return mt6360_set_timeout(channel, fl_arg->arg);
 
 	case FLASH_IOC_SET_DUTY:
 		pr_debug("FLASH_IOC_SET_DUTY(%d): %d\n",
@@ -1239,8 +1358,7 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_SCENARIO:
 		pr_debug("FLASH_IOC_SET_SCENARIO(%d): %d\n",
 				channel, (int)fl_arg->arg);
-		mt6360_set_scenario(fl_arg->arg);
-		break;
+		return mt6360_set_scenario(channel, fl_arg->arg);
 
 	case FLASH_IOC_SET_ONOFF: {
 		int op_ret = 0;
@@ -1357,12 +1475,12 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 			mutex_unlock(&mt6360_mutex);
 			return -ENODEV;
 		}
+		if ((mt6360_camera_channels | mt6360_disable_pending) &
+		    BIT(channel)) {
+			mutex_unlock(&mt6360_mutex);
+			return -EBUSY;
+		}
 		if (channel == MT6360_CHANNEL_CH1) {
-			if ((mt6360_scenario & FLASHLIGHT_SCENARIO_CAMERA_MASK) ||
-			    mt6360_disable_pending) {
-				mutex_unlock(&mt6360_mutex);
-				return -EBUSY;
-			}
 			if (mt6360_torch_active) {
 				u64 elapsed_ns = ktime_get_boot_ns() -
 						 mt6360_enable_ns;
@@ -1415,16 +1533,11 @@ static int mt6360_release(void)
 	mutex_lock(&mt6360_mutex);
 	fd_use_count--;
 	pr_debug("close driver: %d\n", fd_use_count);
-	/* If camera NE, we need to enable pe by ourselves*/
-	if (fd_use_count == 0 && is_decrease_voltage) {
-		pr_info("Increase voltage level.\n");
-#if defined(CONFIG_MACH_MT6779)
-			mt6360_high_voltage_supply(1);
-#else
-			charger_manager_enable_high_voltage_charging(
-				flashlight_charger_consumer, true);
-#endif
-		is_decrease_voltage = 0;
+	if (!fd_use_count) {
+		mt6360_camera_channels = 0;
+		mt6360_cancel_camera_level_locked();
+		if (!mt6360_disable_pending)
+			mt6360_set_voltage_locked(false);
 	}
 	mutex_unlock(&mt6360_mutex);
 	return 0;
@@ -1456,41 +1569,31 @@ static int mt6360_set_driver(int set)
 
 static ssize_t mt6360_strobe_store(struct flashlight_arg arg)
 {
-	int ret, off_ret, release_ret;
-#ifdef OPLUS_FEATURE_CAMERA_COMMON
-	int scenario;
-#endif
+	int ret, off_ret, release_ret, scenario;
+	int coupling = arg.decouple ? FLASHLIGHT_SCENARIO_DECOUPLE :
+				      FLASHLIGHT_SCENARIO_COUPLE;
 
+	if (arg.channel < 0 || arg.channel >= MT6360_CHANNEL_NUM)
+		return -EINVAL;
 	mt6360_set_driver(1);
-	#ifdef OPLUS_FEATURE_CAMERA_COMMON
+#ifdef OPLUS_FEATURE_CAMERA_COMMON
 	scenario = Oplusflashlight_get_scenairo_custom(arg.decouple);
-	mt6360_set_scenario(scenario);
-	#else
-	if (arg.decouple)
-		mt6360_set_scenario(
-			FLASHLIGHT_SCENARIO_CAMERA |
-			FLASHLIGHT_SCENARIO_DECOUPLE);
-	else
-		mt6360_set_scenario(
-			FLASHLIGHT_SCENARIO_CAMERA |
-			FLASHLIGHT_SCENARIO_COUPLE);
-	#endif
-	ret = mt6360_set_level(arg.channel, arg.level);
+#else
+	scenario = FLASHLIGHT_SCENARIO_CAMERA | coupling;
+#endif
+	ret = mt6360_set_scenario(arg.channel, scenario);
+	if (!ret)
+		ret = mt6360_set_timeout(arg.channel, 0);
+	if (!ret)
+		ret = mt6360_set_level(arg.channel, arg.level);
 	if (!ret && arg.level >= 0) {
-		mt6360_timeout_ms[arg.channel] = 0;
 		ret = mt6360_operate(arg.channel, MT6360_ENABLE);
 		if (!ret)
 			msleep(arg.dur);
 	}
-	if (arg.decouple)
-		mt6360_set_scenario(
-			FLASHLIGHT_SCENARIO_FLASHLIGHT |
-			FLASHLIGHT_SCENARIO_DECOUPLE);
-	else
-		mt6360_set_scenario(
-			FLASHLIGHT_SCENARIO_FLASHLIGHT |
-			FLASHLIGHT_SCENARIO_COUPLE);
 	off_ret = mt6360_operate(arg.channel, MT6360_DISABLE);
+	mt6360_set_scenario(arg.channel,
+			    FLASHLIGHT_SCENARIO_FLASHLIGHT | coupling);
 	release_ret = mt6360_set_driver(0);
 
 	return ret ?: off_ret ?: release_ret;
@@ -1588,6 +1691,7 @@ static int mt6360_probe(struct platform_device *pdev)
 	INIT_WORK(&mt6360_work_ch2, mt6360_work_disable_ch2);
 	INIT_DELAYED_WORK(&mt6360_ramp_work, mt6360_ramp_work_fn);
 	INIT_DELAYED_WORK(&mt6360_thermal_work, mt6360_thermal_work_fn);
+	INIT_DELAYED_WORK(&mt6360_off_work, mt6360_off_work_fn);
 
 	/* init timer */
 	hrtimer_init(&mt6360_timer_ch1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
@@ -1667,12 +1771,20 @@ static int mt6360_remove(struct platform_device *pdev)
 	else
 		flashlight_dev_unregister(MT6360_NAME);
 
-	/* flush work queue */
+	/* Stop timer callbacks before draining their work. */
 	mutex_lock(&mt6360_mutex);
+	mt6360_timer_cancel(MT6360_CHANNEL_CH1);
+	mt6360_timer_cancel(MT6360_CHANNEL_CH2);
+	if (mt6360_disable(MT6360_CHANNEL_ALL))
+		pr_err("Failed to turn off LEDs during removal\n");
+	else
+		mt6360_set_voltage_locked(false);
+	mt6360_disable_pending = 0;
 	mt6360_torch_session_stop_locked();
 	mutex_unlock(&mt6360_mutex);
 	cancel_delayed_work_sync(&mt6360_ramp_work);
 	cancel_delayed_work_sync(&mt6360_thermal_work);
+	cancel_delayed_work_sync(&mt6360_off_work);
 	flush_work(&mt6360_work_ch1);
 	flush_work(&mt6360_work_ch2);
 

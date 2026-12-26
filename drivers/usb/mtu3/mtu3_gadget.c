@@ -57,11 +57,13 @@ static void nuke(struct mtu3_ep *mep, const int status)
 	if (mep->epnum)
 		mtu3_qmu_flush(mep);
 
+	mep->flags |= MTU3_EP_BUSY;
 	while (!list_empty(&mep->req_list)) {
 		mreq = list_first_entry(&mep->req_list,
 					struct mtu3_request, list);
 		mtu3_req_complete(mep, &mreq->request, status);
 	}
+	mep->flags &= ~MTU3_EP_BUSY;
 }
 
 void mtu3_nuke_all_ep(struct mtu3 *mtu)
@@ -206,13 +208,18 @@ static int mtu3_gadget_ep_enable(struct usb_ep *ep,
 
 	dev_dbg(mtu->dev, "%s %s\n", __func__, ep->name);
 
+	spin_lock_irqsave(&mtu->lock, flags);
+	if (mep->flags & MTU3_EP_BUSY) {
+		spin_unlock_irqrestore(&mtu->lock, flags);
+		return -EBUSY;
+	}
 	if (mep->flags & MTU3_EP_ENABLED) {
+		spin_unlock_irqrestore(&mtu->lock, flags);
 		dev_WARN_ONCE(mtu->dev, true, "%s is already enabled\n",
 				mep->name);
 		return 0;
 	}
 
-	spin_lock_irqsave(&mtu->lock, flags);
 	mep->desc = desc;
 	mep->comp_desc = ep->comp_desc;
 
@@ -243,14 +250,17 @@ static int mtu3_gadget_ep_disable(struct usb_ep *ep)
 	dev_dbg(mtu->dev, "%s %s\n", __func__, mep->name);
 	trace_mtu3_gadget_ep_disable(mep);
 
+	spin_lock_irqsave(&mtu->lock, flags);
 	if (!(mep->flags & MTU3_EP_ENABLED)) {
+		spin_unlock_irqrestore(&mtu->lock, flags);
 		dev_warn(mtu->dev, "%s is already disabled\n", mep->name);
 		return 0;
 	}
 
-	spin_lock_irqsave(&mtu->lock, flags);
-	mtu3_ep_disable(mep);
+	/* Giveback drops the lock while the old ring is being drained. */
 	mep->flags &= ~MTU3_EP_ENABLED;
+	mep->flags |= MTU3_EP_BUSY;
+	mtu3_ep_disable(mep);
 	mtu->active_ep--;
 	spin_unlock_irqrestore(&(mtu->lock), flags);
 
@@ -333,27 +343,27 @@ static int mtu3_gadget_queue(struct usb_ep *ep,
 		return -EOPNOTSUPP;
 	}
 
-	/* don't queue if the ep is down */
-	if (!mep->desc) {
-		dev_dbg(mtu->dev, "req=%p queued to %s while it's disabled\n",
-			req, ep->name);
-		return -ESHUTDOWN;
-	}
-
 	mreq->request.actual = 0;
 	mreq->request.status = -EINPROGRESS;
 
 	ret = usb_gadget_map_request(&mtu->g, req, mep->is_in);
 	if (ret) {
 		dev_err(mtu->dev, "dma mapping failed\n");
+		trace_mtu3_gadget_queue(mreq);
 		return ret;
 	}
 
 	spin_lock_irqsave(&mtu->lock, flags);
+	if (!(mep->flags & MTU3_EP_ENABLED) || (mep->flags & MTU3_EP_BUSY)) {
+		dev_dbg(mtu->dev, "req=%p queued to %s while it's disabled\n",
+			req, ep->name);
+		ret = -ESHUTDOWN;
+		goto error_unmap;
+	}
 
 	if (mtu3_prepare_transfer(mep)) {
 		ret = -EAGAIN;
-		goto error;
+		goto error_unmap;
 	}
 
 	list_add_tail(&mreq->list, &mep->req_list);
@@ -361,10 +371,14 @@ static int mtu3_gadget_queue(struct usb_ep *ep,
 	mtu3_qmu_resume(mep);
 
 error:
-	spin_unlock_irqrestore(&mtu->lock, flags);
 	trace_mtu3_gadget_queue(mreq);
+	spin_unlock_irqrestore(&mtu->lock, flags);
 
 	return ret;
+
+error_unmap:
+	usb_gadget_unmap_request(&mtu->g, req, mep->is_in);
+	goto error;
 }
 
 static int mtu3_gadget_dequeue(struct usb_ep *ep, struct usb_request *req)
@@ -384,6 +398,11 @@ static int mtu3_gadget_dequeue(struct usb_ep *ep, struct usb_request *req)
 
 	spin_lock_irqsave(&mtu->lock, flags);
 
+	if (!(mep->flags & MTU3_EP_ENABLED) || (mep->flags & MTU3_EP_BUSY)) {
+		ret = -ESHUTDOWN;
+		goto done;
+	}
+
 	list_for_each_entry(r, &mep->req_list, list) {
 		if (r == mreq)
 			break;
@@ -394,9 +413,15 @@ static int mtu3_gadget_dequeue(struct usb_ep *ep, struct usb_request *req)
 		goto done;
 	}
 
+	mep->flags |= MTU3_EP_BUSY;
 	mtu3_qmu_flush(mep);  /* REVISIT: set BPS ?? */
 	mtu3_req_complete(mep, req, -ECONNRESET);
-	mtu3_qmu_start(mep);
+	if (mep->flags & MTU3_EP_ENABLED) {
+		list_for_each_entry(r, &mep->req_list, list)
+			mtu3_insert_gpd(mep, r);
+		mtu3_qmu_start(mep);
+	}
+	mep->flags &= ~MTU3_EP_BUSY;
 
 done:
 	spin_unlock_irqrestore(&mtu->lock, flags);

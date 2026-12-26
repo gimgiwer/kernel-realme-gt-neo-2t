@@ -123,7 +123,7 @@ static struct qmu_gpd *gpd_dma_to_virt(struct mtu3_gpd_ring *ring,
 	struct qmu_gpd *gpd_head = ring->start;
 	u32 offset = (dma_addr - dma_base) / sizeof(*gpd_head);
 
-	if (offset >= MAX_GPD_NUM)
+	if (!gpd_head || offset >= MAX_GPD_NUM)
 		return NULL;
 
 	return gpd_head + offset;
@@ -426,11 +426,13 @@ static void qmu_tx_zlp_error_handler(struct mtu3 *mtu, u8 epnum)
 	int ret;
 
 	mreq = next_request(mep);
-	if (mreq && mreq->request.length != 0)
+	if (!mreq || mreq->request.length != 0)
 		return;
 
 	cur_gpd_dma = read_txq_cur_addr(mbase, epnum);
 	gpd_current = gpd_dma_to_virt(ring, cur_gpd_dma);
+	if (!gpd_current || gpd_current != mreq->gpd)
+		return;
 
 	if (GPD_DATA_LEN(mtu, le32_to_cpu(gpd_current->dw3_info)) != 0) {
 		dev_err(mtu->dev, "TX EP%d buffer length error(!=0)\n", epnum);
@@ -482,6 +484,8 @@ static void qmu_done_tx(struct mtu3 *mtu, u8 epnum)
 	/*transfer phy address got from QMU register to virtual address */
 	cur_gpd_dma = read_txq_cur_addr(mbase, epnum);
 	gpd_current = gpd_dma_to_virt(ring, cur_gpd_dma);
+	if (!gpd_current)
+		return;
 
 	dev_dbg(mtu->dev, "%s EP%d, last=%p, current=%p, enq=%p\n",
 		__func__, epnum, gpd, gpd_current, ring->enqueue);
@@ -499,9 +503,11 @@ static void qmu_done_tx(struct mtu3 *mtu, u8 epnum)
 		request = &mreq->request;
 		request->actual = GPD_DATA_LEN(mtu, le32_to_cpu(gpd->dw3_info));
 		trace_mtu3_complete_gpd(mep, gpd);
-		mtu3_req_complete(mep, request, 0);
-
+		/* Giveback can replace the ring while the lock is dropped. */
 		gpd = advance_deq_gpd(ring);
+		mtu3_req_complete(mep, request, 0);
+		if (gpd != ring->dequeue)
+			break;
 	}
 
 	dev_dbg(mtu->dev, "%s EP%d, deq=%p, enq=%p, complete\n",
@@ -522,6 +528,8 @@ static void qmu_done_rx(struct mtu3 *mtu, u8 epnum)
 
 	cur_gpd_dma = read_rxq_cur_addr(mbase, epnum);
 	gpd_current = gpd_dma_to_virt(ring, cur_gpd_dma);
+	if (!gpd_current)
+		return;
 
 	dev_dbg(mtu->dev, "%s EP%d, last=%p, current=%p, enq=%p\n",
 		__func__, epnum, gpd, gpd_current, ring->enqueue);
@@ -539,9 +547,10 @@ static void qmu_done_rx(struct mtu3 *mtu, u8 epnum)
 
 		req->actual = GPD_DATA_LEN(mtu, le32_to_cpu(gpd->dw3_info));
 		trace_mtu3_complete_gpd(mep, gpd);
-		mtu3_req_complete(mep, req, 0);
-
 		gpd = advance_deq_gpd(ring);
+		mtu3_req_complete(mep, req, 0);
+		if (gpd != ring->dequeue)
+			break;
 	}
 
 	dev_dbg(mtu->dev, "%s EP%d, deq=%p, enq=%p, complete\n",

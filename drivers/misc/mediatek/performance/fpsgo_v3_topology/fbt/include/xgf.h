@@ -146,6 +146,26 @@ struct xgf_render {
 	int dep_frames;
 
 	int hwui_flag;
+
+	/* State owned by the open estimator implementation. */
+	unsigned long long open_sched_runtime;
+	unsigned long long open_last_sample_ts;
+	unsigned int open_sample_valid;
+	unsigned long long open_logical_runtime;
+	unsigned long long open_render_runtime;
+	unsigned long long open_logical_start_ts;
+	unsigned long long open_frame_start_ts;
+	unsigned long long open_timer_ts;
+	unsigned long long open_prev_queue_end_ts;
+	int open_timer_pid;
+	int open_timer_flag;
+	unsigned int open_logical_valid;
+	unsigned long long open_target_queue_ts[50];
+	unsigned int open_target_queue_count;
+	int open_target_fps;
+	int open_target_state;
+	unsigned int open_target_stable_count;
+	unsigned int open_target_change_count;
 };
 
 struct xgf_dep {
@@ -154,6 +174,7 @@ struct xgf_dep {
 	pid_t tid;
 	int render_dep;
 	int frame_idx;
+	unsigned int open_logical_owned;
 };
 
 struct xgf_runtime_sect {
@@ -243,6 +264,7 @@ extern void (*xgf_ema2_init_fp)(struct xgf_ema2_predictor *pt);
 void xgf_lockprove(const char *tag);
 void xgf_trace(const char *fmt, ...);
 void xgf_reset_renders(void);
+void xgf_recycle_render(pid_t rpid, unsigned long long bufID);
 int xgf_est_runtime(pid_t r_pid, struct xgf_render *render,
 			unsigned long long *runtime, unsigned long long ts);
 
@@ -285,6 +307,7 @@ int fpsgo_xgf2ko_calculate_target_fps(int pid, unsigned long long bufID,
 	unsigned long long cur_queue_end_ts);
 void fpsgo_xgf2ko_do_recycle(int pid, unsigned long long bufID);
 int xgf_get_display_rate(void);
+void xgf_set_display_rate(unsigned int fps);
 int xgf_get_process_id(int pid);
 int xgf_check_main_sf_pid(int pid, int process_id);
 int xgf_check_specific_pid(int pid);
@@ -300,6 +323,15 @@ void xgf_set_timer_info(int pid, unsigned long long bufID,
 
 long long xgf_ema2_predict(struct xgf_ema2_predictor *pt, long long X);
 void xgf_ema2_init(struct xgf_ema2_predictor *pt);
+
+/* Binds the in-tree open implementation to the existing XGF ABI. */
+int fpsgo_open_xgf_bind(void);
+int xgf_open_target_lookup(pid_t pid, unsigned long long bufID,
+			   unsigned long long queue_end_ts, int display_rate,
+			   int *target_fps, int *target_fps_margin);
+int xgf_open_target_state(struct xgf_render *render,
+			  unsigned long long queue_end_ts, int display_rate,
+			  int *target_fps, int *target_fps_margin);
 
 enum XGF_EVENT {
 	SCHED_SWITCH,

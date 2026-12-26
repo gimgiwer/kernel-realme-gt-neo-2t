@@ -14,6 +14,8 @@ void fpsgo_comp2fstb_queue_time_update(
 	int api, int hwui_flag);
 int fpsgo_comp2fstb_enq_end(int pid,
 	unsigned long long bufID, unsigned long long enq);
+void fpsgo_comp2fstb_dequeue_start(int pid, unsigned long long bufID,
+	unsigned long long ts);
 int fpsgo_ctrl2fstb_gblock(int tid, int start);
 void fpsgo_ctrl2fstb_get_fps(int *pid, int *fps);
 void fpsgo_comp2fstb_camera_active(int pid);

@@ -78,6 +78,38 @@ static DECLARE_WORK(fps_stats_work,
 static HLIST_HEAD(fstb_frame_infos);
 static HLIST_HEAD(fstb_render_target_fps);
 
+static int fstb_apply_xgf_target(struct FSTB_FRAME_INFO *iter, int target_fps)
+{
+	typeof(fpsgo_xgf2ko_calculate_target_fps_fp) targeter;
+	unsigned long long dequeue_start_ts;
+	unsigned long long queue_end_ts;
+	int margin = 0;
+	int target;
+
+	targeter = READ_ONCE(fpsgo_xgf2ko_calculate_target_fps_fp);
+	if (!fstb_xgf_ts_peek(&iter->xgf_ts_queue, &dequeue_start_ts,
+			&queue_end_ts))
+		return target_fps;
+	if (!targeter) {
+		fstb_xgf_ts_pop(&iter->xgf_ts_queue);
+		return target_fps;
+	}
+
+	target = targeter(iter->pid, iter->bufid, &margin,
+			dequeue_start_ts, queue_end_ts);
+	fstb_xgf_ts_pop(&iter->xgf_ts_queue);
+	if (target < min_fps_limit)
+		target = min_fps_limit;
+	if (target > max_fps_limit)
+		target = max_fps_limit;
+	if (target < target_fps) {
+		if (margin > 0 && iter->target_fps_margin < RESET_TOLERENCE)
+			iter->target_fps_margin = RESET_TOLERENCE;
+		return target;
+	}
+	return target_fps;
+}
+
 static struct hrtimer hrt;
 static struct workqueue_struct *wq;
 
@@ -1360,6 +1392,8 @@ void fpsgo_comp2fstb_queue_time_update(int pid, unsigned long long bufID,
 		new_frame_info->vote_i = 0;
 		new_frame_info->render_idle_cnt = 0;
 		new_frame_info->hwui_flag = hwui_flag;
+		memset(&new_frame_info->xgf_ts_queue, 0,
+		       sizeof(new_frame_info->xgf_ts_queue));
 
 		rcu_read_lock();
 		tsk = find_task_by_vpid(pid);
@@ -1390,6 +1424,7 @@ void fpsgo_comp2fstb_queue_time_update(int pid, unsigned long long bufID,
 			pob_fpsgo_qtsk_update(POB_FPSGO_QTSK_ADD, &pffi);
 		}
 	}
+	fstb_xgf_ts_complete(&iter->xgf_ts_queue, ts);
 
 	if (iter->queue_time_begin < 0 ||
 			iter->queue_time_end < 0 ||
@@ -1489,6 +1524,21 @@ out:
 	if (cur_time_us)
 		last_update_ts = cur_time_us;
 	mutex_unlock(&fstb_fps_active_time);
+}
+
+void fpsgo_comp2fstb_dequeue_start(int pid, unsigned long long bufID,
+	unsigned long long ts)
+{
+	struct FSTB_FRAME_INFO *iter;
+
+	mutex_lock(&fstb_lock);
+	hlist_for_each_entry(iter, &fstb_frame_infos, hlist) {
+		if (iter->pid == pid && iter->bufid == bufID) {
+			fstb_xgf_ts_push(&iter->xgf_ts_queue, ts);
+			break;
+		}
+	}
+	mutex_unlock(&fstb_lock);
 }
 
 static int fstb_get_queue_fps1(struct FSTB_FRAME_INFO *iter,
@@ -1978,6 +2028,7 @@ static void fstb_fps_stats(struct work_struct *work)
 
 			target_fps = cal_target_fps(iter);
 			target_fps = calculate_fps_limit(iter, target_fps);
+			target_fps = fstb_apply_xgf_target(iter, target_fps);
 
 			if (target_fps != iter->target_fps)
 				fstb_change_tfps(iter, target_fps, 0);

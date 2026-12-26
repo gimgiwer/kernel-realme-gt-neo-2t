@@ -44,6 +44,7 @@ endif
 obj-y += \
 	src/fbt_cpu.o \
 	src/xgf.o \
+	src/open_xgf.o \
 	src/mini_top.o \
 	src/uboost.o \
 

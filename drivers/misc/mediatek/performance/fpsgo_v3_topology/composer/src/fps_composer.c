@@ -458,6 +458,8 @@ void fpsgo_ctrl2comp_dequeue_start(int pid,
 		    dequeue_start_time < f_render->t_dequeue_end)
 			break;
 		f_render->t_dequeue_start = dequeue_start_time;
+		fpsgo_comp2fstb_dequeue_start(pid, f_render->buffer_id,
+			dequeue_start_time);
 		FPSGO_COM_TRACE("pid[%d] type[%d] dequeue_s:%llu",
 			pid, f_render->frame_type, dequeue_start_time);
 		xgf_ret =

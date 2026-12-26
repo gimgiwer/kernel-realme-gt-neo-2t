@@ -132,24 +132,6 @@ EXPORT_SYMBOL(xgf_ema2_predict_fp);
 void (*xgf_ema2_init_fp)(struct xgf_ema2_predictor *pt);
 EXPORT_SYMBOL(xgf_ema2_init_fp);
 
-void xgff_clean_deps_list(struct xgf_render *render, int pos)
-{
-}
-EXPORT_SYMBOL(xgff_clean_deps_list);
-
-int xgff_dep_frames_mod(struct xgf_render *render, int pos)
-{
-	return 0;
-}
-EXPORT_SYMBOL(xgff_dep_frames_mod);
-
-struct xgf_dep *xgff_get_dep(
-	pid_t tid, struct xgf_render *render, int pos, int force)
-{
-	return NULL;
-}
-EXPORT_SYMBOL(xgff_get_dep);
-
 static inline void xgf_lock(const char *tag)
 {
 	mutex_lock(&xgf_main_lock);
@@ -291,30 +273,6 @@ static inline int xgf_ko_is_ready(void)
 
 	return xgf_ko_ready;
 }
-
-int xgf_get_display_rate(void)
-{
-	return 0;
-}
-EXPORT_SYMBOL(xgf_get_display_rate);
-
-int xgf_get_process_id(int pid)
-{
-	return -EINVAL;
-}
-EXPORT_SYMBOL(xgf_get_process_id);
-
-int xgf_check_main_sf_pid(int pid, int process_id)
-{
-	return 0;
-}
-EXPORT_SYMBOL(xgf_check_main_sf_pid);
-
-int xgf_check_specific_pid(int pid)
-{
-	return 0;
-}
-EXPORT_SYMBOL(xgf_check_specific_pid);
 
 static inline int xgf_is_enable(void)
 {
@@ -1220,9 +1178,43 @@ static inline unsigned long long xgf_ema_cal(
 	return ret;
 }
 
-void fpsgo_create_render_dep(void) {}
+static void xgf_add_pid2prev_dep(struct xgf_render *render, int tid);
 
-void fpsgo_update_render_dep(struct task_struct *p) {}
+void fpsgo_create_render_dep(void)
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->parent > 0)
+			xgf_add_pid2prev_dep(render, render->parent);
+		if (render->spid > 0)
+			xgf_add_pid2prev_dep(render, render->spid);
+	}
+	xgf_unlock(__func__);
+}
+
+void fpsgo_update_render_dep(struct task_struct *p)
+{
+	struct xgf_render *render;
+	struct xgf_dep *dep;
+	struct hlist_node *node;
+
+	if (!p || p->pid <= 0)
+		return;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->parent != p->tgid || render->render == p->pid)
+			continue;
+		dep = xgf_get_dep(p->pid, render, INNER_DEPS, 1);
+		if (dep)
+			dep->frame_idx = xgf_dep_frames_mod(render, INNER_DEPS);
+	}
+	xgf_unlock(__func__);
+}
+
 
 void xgf_igather_timer(const void * const timer, int fire) {}
 
@@ -1761,6 +1753,70 @@ void xgf_reset_renders(void)
 	xgf_clean_hw_events();
 }
 
+void xgf_recycle_render(pid_t rpid, unsigned long long bufID)
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->render != rpid || render->bufID != bufID)
+			continue;
+		xgf_clean_deps_list(render, INNER_DEPS);
+		xgf_clean_deps_list(render, OUTER_DEPS);
+		xgf_clean_deps_list(render, PREVI_DEPS);
+		xgf_reset_render_sector(render);
+		xgf_reset_render_hw_list(render);
+		render->frame_count = 0;
+		render->prev_index = 0;
+		render->curr_index = 0;
+		render->prev_ts = 0;
+		render->curr_ts = 0;
+		render->open_sched_runtime = 0;
+		render->open_last_sample_ts = 0;
+		render->open_sample_valid = 0;
+		render->open_logical_runtime = 0;
+		render->open_render_runtime = 0;
+		render->open_logical_start_ts = 0;
+		render->open_frame_start_ts = 0;
+		render->open_timer_ts = 0;
+		render->open_prev_queue_end_ts = 0;
+		render->open_timer_pid = 0;
+		render->open_timer_flag = 0;
+		render->open_logical_valid = 0;
+		memset(render->open_target_queue_ts, 0,
+		       sizeof(render->open_target_queue_ts));
+		render->open_target_queue_count = 0;
+		render->open_target_fps = 0;
+		render->open_target_state = 0;
+		render->open_target_stable_count = 0;
+		render->open_target_change_count = 0;
+	}
+	xgf_unlock(__func__);
+}
+EXPORT_SYMBOL(xgf_recycle_render);
+
+int xgf_open_target_lookup(pid_t pid, unsigned long long bufID,
+			   unsigned long long queue_end_ts, int display_rate,
+			   int *target_fps, int *target_fps_margin)
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+	int ret = -ENOENT;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->render != pid || render->bufID != bufID)
+			continue;
+		ret = xgf_open_target_state(render, queue_end_ts, display_rate,
+					    target_fps, target_fps_margin);
+		break;
+	}
+	xgf_unlock(__func__);
+	return ret;
+}
+EXPORT_SYMBOL(xgf_open_target_lookup);
+
 void fpsgo_ctrl2xgf_nn_job_begin(unsigned int tid, unsigned long long mid)
 {
 	xgf_hw_event_collect(HW_AI, tid, mid, 1);
@@ -2262,7 +2318,10 @@ int fpsgo_comp2xgf_qudeq_notify(int rpid, unsigned long long bufID, int cmd,
 			xgf_calculate_u_avg2sd(r);
 			r->pre_u_runtime = u_runtime;
 		}
-		q2q_time = ts - r->queue.end_ts;
+		if (r->queue.end_ts && ts > r->queue.end_ts)
+			q2q_time = ts - r->queue.end_ts;
+		else
+			q2q_time = 0;
 		r->queue.end_ts = ts;
 		cur_xgf_extra_sub = xgf_extra_sub;
 
@@ -2345,20 +2404,132 @@ qudeq_notify_err:
 }
 
 void xgf_set_logical_render_runtime(int pid, unsigned long long bufID,
-	unsigned long long l_runtime, unsigned long long r_runtime)
-{ }
+				    unsigned long long l_runtime,
+				    unsigned long long r_runtime)
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->render != pid || render->bufID != bufID)
+			continue;
+		render->open_logical_runtime = l_runtime;
+		render->open_render_runtime = r_runtime;
+		render->open_logical_valid = 1;
+		break;
+	}
+	xgf_unlock(__func__);
+}
 EXPORT_SYMBOL(xgf_set_logical_render_runtime);
 
-void xgf_set_logical_render_info(int pid, unsigned long long bufID,
-	int *l_arr, int l_num, int *r_arr, int r_num,
+static int xgf_logical_pid_present(int pid, int *l_arr, int l_num, int *r_arr,
+				   int r_num)
+{
+	int i;
+
+	if (l_arr)
+		for (i = 0; i < l_num; i++)
+			if (l_arr[i] == pid)
+				return 1;
+	if (r_arr)
+		for (i = 0; i < r_num; i++)
+			if (r_arr[i] == pid)
+				return 1;
+	return 0;
+}
+
+static void xgf_drop_stale_logical_deps(struct xgf_render *render, int *l_arr,
+					int l_num, int *r_arr, int r_num)
+{
+	struct rb_node *node = rb_first(&render->deps_list);
+
+	while (node) {
+		struct rb_node *next = rb_next(node);
+		struct xgf_dep *dep = rb_entry(node, struct xgf_dep, rb_node);
+
+		if (dep->open_logical_owned &&
+		    !xgf_logical_pid_present(dep->tid, l_arr, l_num, r_arr,
+					     r_num)) {
+			rb_erase(node, &render->deps_list);
+			xgf_free(dep);
+		}
+		node = next;
+	}
+}
+
+void xgf_set_logical_render_info(int pid, unsigned long long bufID, int *l_arr,
+				 int l_num, int *r_arr, int r_num,
 	unsigned long long l_start_ts,
 	unsigned long long f_start_ts)
-{ }
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+	int i;
+
+	if (l_num < 0 || r_num < 0 || l_num > 64 || r_num > 64)
+		return;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->render != pid || render->bufID != bufID)
+			continue;
+
+		render->open_logical_start_ts = l_start_ts;
+		render->open_frame_start_ts = f_start_ts;
+		render->open_logical_valid = 1;
+		xgf_drop_stale_logical_deps(render, l_arr, l_num, r_arr, r_num);
+		for (i = 0; i < l_num; i++) {
+			struct xgf_dep *dep;
+
+			if (!l_arr || l_arr[i] <= 0)
+				continue;
+			dep = xgf_get_dep(l_arr[i], render, INNER_DEPS, 0);
+			if (!dep) {
+				dep = xgf_get_dep(l_arr[i], render, INNER_DEPS,
+						  1);
+				if (dep)
+					dep->open_logical_owned = 1;
+			}
+		}
+		for (i = 0; i < r_num; i++) {
+			struct xgf_dep *dep;
+
+			if (!r_arr || r_arr[i] <= 0)
+				continue;
+			dep = xgf_get_dep(r_arr[i], render, INNER_DEPS, 0);
+			if (!dep) {
+				dep = xgf_get_dep(r_arr[i], render, INNER_DEPS,
+						  1);
+				if (dep)
+					dep->open_logical_owned = 1;
+			}
+		}
+		break;
+	}
+	xgf_unlock(__func__);
+}
 EXPORT_SYMBOL(xgf_set_logical_render_info);
 
-void xgf_set_timer_info(int pid, unsigned long long bufID, int hrtimer_pid, int hrtimer_flag,
-	unsigned long long hrtimer_ts, unsigned long long prev_queue_end_ts)
-{ }
+void xgf_set_timer_info(int pid, unsigned long long bufID, int hrtimer_pid,
+			int hrtimer_flag, unsigned long long hrtimer_ts,
+			unsigned long long prev_queue_end_ts)
+{
+	struct xgf_render *render;
+	struct hlist_node *node;
+
+	xgf_lock(__func__);
+	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+		if (render->render != pid || render->bufID != bufID)
+			continue;
+		render->open_timer_pid = hrtimer_pid;
+		render->open_timer_flag = hrtimer_flag;
+		render->open_timer_ts = hrtimer_ts;
+		render->open_prev_queue_end_ts = prev_queue_end_ts;
+		break;
+	}
+	xgf_unlock(__func__);
+}
 EXPORT_SYMBOL(xgf_set_timer_info);
 
 static ssize_t deplist_show(struct kobject *kobj,
@@ -2438,6 +2609,40 @@ EXPORT_SYMBOL(fstb_event_buffer_size);
 #define MAX_XGF_EVENTS (xgf_max_events)
 #define MAX_EVENT_NUM fstb_event_buffer_size
 
+static void xgf_fstb_buffer_update(int cpu, int event, int data, int note,
+				   unsigned long long ts)
+{
+	int index;
+	struct fstb_trace_event *fte;
+	int max_events = READ_ONCE(fstb_event_buffer_size);
+
+	if (!fstb_event_data || max_events <= 0)
+		return;
+
+Reget:
+	index = atomic_inc_return(&fstb_event_data_idx);
+	if (unlikely(index <= 0 || index > max_events + (xgf_nr_cpus << 1))) {
+		atomic_set(&fstb_event_data_idx, 0);
+		return;
+	}
+	if (unlikely(index == max_events))
+		atomic_set(&fstb_event_data_idx, 0);
+	else if (unlikely(index > max_events))
+		goto Reget;
+
+	index--;
+	fte = &fstb_event_data[index];
+	fte->ts = ts;
+	fte->cpu = cpu;
+	fte->event = event;
+	fte->note = note;
+	fte->state = event == SCHED_SWITCH ? note : 0;
+	if (event == SCHED_WAKING || event == SCHED_SWITCH)
+		fte->pid = data;
+	else
+		fte->pid = note;
+}
+
 static void xgf_buffer_update(int cpu, int event, int data, int note,
 				unsigned long long ts)
 {
@@ -2446,6 +2651,7 @@ static void xgf_buffer_update(int cpu, int event, int data, int note,
 
 	if (!xgf_atomic_read(xgf_ko_enabled))
 		return;
+	xgf_fstb_buffer_update(cpu, event, data, note, ts);
 
 Reget:
 	index = xgf_atomic_inc_return(xgf_event_index);
@@ -2629,14 +2835,38 @@ static void xgf_sched_switch_tracer(void *ignore,
 }
 
 static void xgf_sched_waking_tracer(void *ignore, struct task_struct *p)
-{ }
+{
+	unsigned long long ts = xgf_get_time();
+	int c_wake_cpu = xgf_get_task_wake_cpu(current);
+	int c_pid = xgf_get_task_pid(current);
+	int p_pid = xgf_get_task_pid(p);
+
+	xgf_buffer_update(c_wake_cpu, SCHED_WAKING, p_pid, c_pid, ts);
+}
 
 static void xgf_hrtimer_expire_entry_tracer(void *ignore,
-	struct hrtimer *hrtimer, ktime_t *now)
-{ }
+					    struct hrtimer *hrtimer,
+					    ktime_t *now)
+{
+	unsigned long long ts = xgf_get_time();
+	int cpu = xgf_get_task_wake_cpu(current);
+	int pid = xgf_get_task_pid(current);
 
-static void xgf_hrtimer_expire_exit_tracer(void *ignore, struct hrtimer *hrtimer)
-{ }
+	(void)hrtimer;
+	(void)now;
+	xgf_buffer_update(cpu, HRTIMER_ENTRY, 0, pid, ts);
+}
+
+static void xgf_hrtimer_expire_exit_tracer(void *ignore,
+					   struct hrtimer *hrtimer)
+{
+	unsigned long long ts = xgf_get_time();
+	int cpu = xgf_get_task_wake_cpu(current);
+	int pid = xgf_get_task_pid(current);
+
+	(void)hrtimer;
+	xgf_buffer_update(cpu, HRTIMER_EXIT, 0, pid, ts);
+}
 
 struct tracepoints_table {
 	const char *name;
@@ -2977,7 +3207,8 @@ static KOBJ_ATTR_RO(deplist);
 
 int __init init_xgf(void)
 {
-	init_xgf_ko();
+	if (!init_xgf_ko() && !fpsgo_open_xgf_bind())
+		notify_xgf_ko_ready();
 
 	if (!fpsgo_sysfs_create_dir(NULL, "xgf", &xgf_kobj)) {
 		fpsgo_sysfs_create_file(xgf_kobj, &kobj_attr_deplist);

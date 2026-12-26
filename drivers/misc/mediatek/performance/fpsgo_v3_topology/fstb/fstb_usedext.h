@@ -6,6 +6,8 @@
 #ifndef FSTB_USEDEXT_H
 #define FSTB_USEDEXT_H
 
+#include "fstb_xgf_queue.h"
+
 #include <fpsgo_common.h>
 #include <trace/events/fpsgo.h>
 #include <linux/list.h>
@@ -98,6 +100,7 @@ struct FSTB_FRAME_INFO {
 	int fps_raise_flag;
 	int render_idle_cnt;
 	int hwui_flag;
+	struct fstb_xgf_ts_queue xgf_ts_queue;
 };
 
 struct FSTB_RENDER_TARGET_FPS {

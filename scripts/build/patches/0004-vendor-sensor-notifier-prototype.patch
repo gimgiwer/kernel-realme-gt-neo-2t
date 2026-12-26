@@ -1,0 +1,12 @@
+--- a/oplus/sensor/kernel/oplus_sensor_devinfo/sensor_devinfo.c
++++ b/oplus/sensor/kernel/oplus_sensor_devinfo/sensor_devinfo.c
+@@ -50 +50 @@
+-__attribute__((weak)) int register_lcdinfo_notifier() {
++__attribute__((weak)) int register_lcdinfo_notifier(struct notifier_block *nb) {
+@@ -51,0 +52 @@
++	(void)nb;
+@@ -54 +55 @@
+-__attribute__((weak)) int unregister_lcdinfo_notifier() {
++__attribute__((weak)) int unregister_lcdinfo_notifier(struct notifier_block *nb) {
+@@ -55,0 +56 @@
++	(void)nb;

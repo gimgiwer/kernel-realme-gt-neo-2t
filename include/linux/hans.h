@@ -50,6 +50,7 @@ struct hans_message {
 
 	int code;
 	char rpc_name[INTERFACETOKEN_BUFF_SIZE];
+	int persistent;
 };
 
 // hans message type definition

@@ -4,6 +4,16 @@
 
 Ядро Linux 4.19.191 для **Realme GT Neo 2T** (`RMX3357` / `RE5469`) на платформе **MediaTek Dimensity 1200 5G** (`MT6893`). Собрано под стоковую прошивку `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: `v2026.12.23`. Включает KernelSU-Next v3.4.2, BakaSU и SuSFS v1.5.5 в режиме SELinux Enforcing, а также поддержку Droidspaces, LXC, Docker и Podman без отдельных VINTF-модулей.
 
+> **Ветка: `coloros-17` (экспериментальный порт)**
+> Эта ветка ведёт порт **ColorOS 17 / Android 17** поверх `main` (`v2026.12.23`). Публичные релизы `releases/latest` собираются из `main`, а не из этой ветки.
+>
+> Основные отличия от `main`:
+> - Бэкпорты для ColorOS 17: BPF (map/helper/ringbuf/batch-read, BTF), совместимость `uname` (`5.10.246`), `close_range`, binder oneway spam ABI, `CONFIG_BLK_CGROUP=y`, исправления DAMON и асинхронного slab reclaim.
+> - Встроенные драйверы связи MT6893 (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) вместо стоковых модулей Wi-Fi/BT/GPS/FM (97 коллизий `X` в стоковом `gate.py` — ровно эти встроенные символы; все 515/515 обязательных экспортов на месте).
+> - Быстрый переход `ON->DOZE` для панели `ams643ye01` и патч прототипа sensor notifier (`0004-vendor-sensor-notifier-prototype.patch`).
+> - В релизном профиле `CONFIG_DYNAMIC_DEBUG` выключен: для `conninfra`/`fpsgo` работает заглушка `__dynamic_pr_debug` (`0x44b1d426`) в `kernel/printk/printk.c`; в `kernel/module.c` включена строгая проверка CRC (`CONFIG_MODVERSIONS`).
+> - Сборка проверяет `check_coloros17_uapi.c`, CRC `__dynamic_pr_debug` и `board_gate.py`. В `scripts/ci/rmx3357_stock/` лежат `verify_cgroups419.py` и `verify_vendor419.py` (`verify_vendor419.py` рассчитан на старую раскладку с 9/10 внешними модулями, а для `lpdump` нужен raw-, не sparse-образ `super.img`).
+
 [Сообщить об ошибке](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_ru.yml) · [Скачать collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
 ### Содержание

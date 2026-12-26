@@ -4,6 +4,16 @@
 
 Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`), targeting stock firmware `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Current release: `v2026.12.23`. It includes KernelSU-Next v3.4.2, BakaSU, and SuSFS v1.5.5 in SELinux Enforcing mode, plus native container support for Droidspaces, LXC, Docker, and Podman without extra VINTF modules.
 
+> **Branch: `coloros-17` (experimental port)**
+> This branch tracks the **ColorOS 17 / Android 17** port on top of `main` (`v2026.12.23`). Published `releases/latest` builds come from `main`, not this branch.
+>
+> Key differences from `main`:
+> - ColorOS 17 kernel backports: BPF map/helper/ringbuf/batch-read and BTF updates, `5.10.246` `uname` compatibility, binder oneway spam ABI, `CONFIG_BLK_CGROUP=y`, and ColorOS vendor ABI compatibility. Common `close_range`, DAMON, and async slab reclaim fixes are kept in `main`.
+> - Built-in MT6893 connectivity drivers (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) instead of loading stock Wi-Fi/BT/GPS/FM `.ko` modules (all 97 `X` peer collisions reported by stock `gate.py` are these built-in symbols; 515/515 required exports still match).
+> - ColorOS-specific sensor notifier prototype patch (`0004-vendor-sensor-notifier-prototype.patch`). The common `ams643ye01` panel warm `ON->DOZE` fast path is kept in `main`.
+> - Release profile keeps `# CONFIG_DYNAMIC_DEBUG is not set` and uses the MT6893 `__dynamic_pr_debug` stub (`0x44b1d426`) in `kernel/printk/printk.c`; `kernel/module.c` enforces strict `CONFIG_MODVERSIONS` CRC checks.
+> - Build checks include `check_coloros17_uapi.c`, `__dynamic_pr_debug` CRC verification, and `board_gate.py`. Additional offline verifiers (`verify_cgroups419.py`, `verify_vendor419.py`) live under `scripts/ci/rmx3357_stock/`. Note that `verify_vendor419.py` targets the older non-built-in 9/10-module layout and `super.img` must be raw (not sparse) for `lpdump`.
+
 [Report a bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Download collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
 ### Contents

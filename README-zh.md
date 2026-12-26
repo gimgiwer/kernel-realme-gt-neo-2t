@@ -4,6 +4,16 @@
 
 面向 **真我 GT Neo2T**（`RMX3357` / `RE5469`、**联发科天玑 1200 5G / MT6893**）的 Linux 4.19.191 自定义内核，适配原厂固件 `RMX3357_13.1.0.500(CN01)`（realme UI 4.0 / Android 13）。当前版本：`v2026.12.23`。内核集成 KernelSU-Next v3.4.2、BakaSU 与 SuSFS v1.5.5（保持 SELinux Enforcing），并原生支持 Droidspaces、LXC、Docker 与 Podman，无需额外的 VINTF 模块。
 
+> **分支：`coloros-17`（实验性移植）**
+> 本分支基于 `main`（`v2026.12.23`）维护 **ColorOS 17 / Android 17** 移植。正式发布 `releases/latest` 来自 `main`，而非本分支。
+>
+> 与 `main` 的主要差异：
+> - ColorOS 17 内核移植：BPF（map/helper/ringbuf/batch-read 与 BTF）、`5.10.246` `uname` 兼容、`close_range`、binder oneway spam ABI、`CONFIG_BLK_CGROUP=y`，以及 DAMON 与异步 slab reclaim 修复。
+> - 内置 MT6893 连接性驱动（`CONFIG_WLAN_DRV_BUILD_IN=y`、`CONFIG_MODULE_FORCE_LOAD=y`），不再加载原厂 Wi-Fi/BT/GPS/FM `.ko` 模块（原厂 `gate.py` 报告的 97 个 `X` 冲突全部来自这些内置符号；515/515 必选导出符号全部匹配）。
+> - `ams643ye01` 面板热切换 `ON->DOZE` 快速路径与传感器通知原型补丁（`0004-vendor-sensor-notifier-prototype.patch`）。
+> - 发布配置保持 `# CONFIG_DYNAMIC_DEBUG is not set`，由 `kernel/printk/printk.c` 中的 MT6893 `__dynamic_pr_debug` 空桩（`0x44b1d426`）提供符号；`kernel/module.c` 启用严格的 `CONFIG_MODVERSIONS` CRC 校验。
+> - 构建检查包含 `check_coloros17_uapi.c`、`__dynamic_pr_debug` CRC 校验与 `board_gate.py`。离线校验脚本（`verify_cgroups419.py`、`verify_vendor419.py`）位于 `scripts/ci/rmx3357_stock/`；其中 `verify_vendor419.py` 面向旧版 9/10 外置模块布局，且 `lpdump` 需要 raw（非 sparse）格式的 `super.img`。
+
 [反馈问题](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [下载 collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
 ### 目录

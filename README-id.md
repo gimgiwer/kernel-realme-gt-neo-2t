@@ -4,6 +4,16 @@
 
 Kernel Linux 4.19.191 untuk **Realme GT Neo 2T** (`RMX3357` / `RE5469`) dengan chipset **MediaTek Dimensity 1200 5G** (`MT6893`), ditargetkan untuk firmware bawaan `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Rilis saat ini: `v2026.12.23`. Menyertakan KernelSU-Next v3.4.2, BakaSU, dan SuSFS v1.5.5 dalam mode SELinux Enforcing, serta dukungan kontainer bawaan untuk Droidspaces, LXC, Docker, dan Podman tanpa modul VINTF tambahan.
 
+> **Cabang: `coloros-17` (port eksperimental)**
+> Cabang ini melacak port **ColorOS 17 / Android 17** di atas `main` (`v2026.12.23`). Rilis publik `releases/latest` dibangun dari `main`, bukan cabang ini.
+>
+> Perbedaan utama dari `main`:
+> - Backport kernel ColorOS 17: BPF (map/helper/ringbuf/batch-read dan BTF), kompatibilitas `uname` `5.10.246`, `close_range`, binder oneway spam ABI, `CONFIG_BLK_CGROUP=y`, serta perbaikan DAMON dan asynchronous slab reclaim.
+> - Driver konektivitas MT6893 bawaan (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) menggantikan modul `.ko` Wi-Fi/BT/GPS/FM bawaan vendor (semua 97 tabrakan `X` pada `gate.py` berasal dari simbol bawaan ini; 515/515 ekspor wajib tetap cocok).
+> - Jalur cepat `ON->DOZE` hangat untuk panel `ams643ye01` dan patch prototipe sensor notifier (`0004-vendor-sensor-notifier-prototype.patch`).
+> - Profil rilis mempertahankan `# CONFIG_DYNAMIC_DEBUG is not set` dan memakai stub MT6893 `__dynamic_pr_debug` (`0x44b1d426`) di `kernel/printk/printk.c`; `kernel/module.c` menegakkan pemeriksaan CRC `CONFIG_MODVERSIONS` secara ketat.
+> - Pemeriksaan build mencakup `check_coloros17_uapi.c`, verifikasi CRC `__dynamic_pr_debug`, dan `board_gate.py`. Skrip verifikasi offline (`verify_cgroups419.py`, `verify_vendor419.py`) berada di `scripts/ci/rmx3357_stock/`; `verify_vendor419.py` menargetkan tata letak lama 9/10 modul eksternal, dan `lpdump` membutuhkan `super.img` berformat raw (bukan sparse).
+
 [Laporkan bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Unduh collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
 ### Daftar isi

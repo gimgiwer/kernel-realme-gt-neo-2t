@@ -7,6 +7,7 @@
  *  Manage the dynamic fd arrays in the process files_struct.
  */
 
+#include <linux/close_range.h>
 #include <linux/syscalls.h>
 #include <linux/export.h>
 #include <linux/fs.h>
@@ -640,6 +641,68 @@ out_unlock:
 	return -EBADF;
 }
 EXPORT_SYMBOL(__close_fd); /* for ksys_close() */
+
+/*
+ * Keep the bounds check and bitmap update under the same lock, using the
+ * selected table (which may be a smaller, private copy).
+ */
+static void range_cloexec(struct files_struct *files, unsigned int fd,
+			  unsigned int max_fd)
+{
+	struct fdtable *fdt;
+
+	spin_lock(&files->file_lock);
+	fdt = files_fdtable(files);
+	max_fd = min(max_fd, fdt->max_fds - 1);
+	if (fd <= max_fd)
+		bitmap_set(fdt->close_on_exec, fd, max_fd - fd + 1);
+	spin_unlock(&files->file_lock);
+}
+
+static void range_close(struct files_struct *files, unsigned int fd,
+			unsigned int max_fd)
+{
+	rcu_read_lock();
+	max_fd = min(max_fd, files_fdtable(files)->max_fds - 1);
+	rcu_read_unlock();
+
+	while (fd <= max_fd) {
+		/* Ignore holes and individual close errors; never retry a close. */
+		__close_fd(files, fd++);
+		cond_resched();
+	}
+}
+
+SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
+		unsigned int, flags)
+{
+	struct files_struct *files = current->files, *copy = NULL;
+
+	if (flags & ~(CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC))
+		return -EINVAL;
+	if (fd > max_fd)
+		return -EINVAL;
+
+	if ((flags & CLOSE_RANGE_UNSHARE) && atomic_read(&files->count) > 1) {
+		int error;
+
+		/* This tree's dup_fd() copies the full table, including flags. */
+		copy = dup_fd(files, &error);
+		if (!copy)
+			return error;
+		files = copy;
+	}
+
+	if (flags & CLOSE_RANGE_CLOEXEC)
+		range_cloexec(files, fd, max_fd);
+	else
+		range_close(files, fd, max_fd);
+
+	/* Publish the private table only once the operation has completed. */
+	if (copy)
+		reset_files_struct(copy);
+	return 0;
+}
 
 void do_close_on_exec(struct files_struct *files)
 {

@@ -1,0 +1,122 @@
+--- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
++++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
+@@ -151,6 +151,7 @@
+ extern int ux_prefer_cpu[];
+ extern int sysctl_animation_type;
+ 
++extern void sched_assist_set_binder_ux(struct task_struct *task, int flag);
+ extern void ux_init_rq_data(struct rq *rq);
+ extern void ux_init_cpu_data(void);
+ #ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
+@@ -284,7 +285,7 @@
+ 	}
+ }
+ 
+-static inline bool is_sched_assist_scene() {
++static inline bool is_sched_assist_scene(void) {
+ 	return sched_assist_scene(SA_SLIDE) || sched_assist_scene(SA_INPUT) || sched_assist_scene(SA_LAUNCHER_SI) || sched_assist_scene(SA_ANIM);
+ }
+ 
+--- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
++++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
+@@ -62,7 +62,10 @@
+ pid_t save_impt_tgid[MAX_IMPT_SAVE_PID];
+ pid_t save_top_app_tgid;
+ unsigned int top_app_type;
+-struct cpumask nr_mask;
++#ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
++static DEFINE_RAW_SPINLOCK(nr_mask_lock);
++static struct cpumask nr_mask;
++#endif
+ 
+ struct ux_sched_cputopo ux_sched_cputopo;
+ 
+@@ -258,26 +261,43 @@
+ #define NR_IMBALANCE_THRESHOLD (24)
+ void update_rq_nr_imbalance(int cpu)
+ {
+-	int total_nr = 0;
+-	int i = -1;
+-	int threshold = NR_IMBALANCE_THRESHOLD;
+-
+-	/* Note: check without holding rq lock */
++	cpumask_t busy;
++	unsigned long flags;
++	unsigned int total = 0;
++	int i;
++
++	cpumask_clear(&busy);
+ 	for_each_cpu(i, cpu_active_mask) {
+-		total_nr += cpu_rq(i)->cfs.nr_running;
+-		if (idle_cpu(i))
+-			cpumask_clear_cpu(i, &nr_mask);
+-	}
+-
+-	if (!idle_cpu(cpu) && (total_nr >= threshold)) {
++		struct rq *rq = cpu_rq(i);
++
++		/* Skip a contended sample instead of stalling the tick. */
++		if (!raw_spin_trylock_irqsave(&rq->lock, flags))
++			return;
++		total += rq->cfs.nr_running;
++		if (!idle_cpu(i))
++			cpumask_set_cpu(i, &busy);
++		raw_spin_unlock_irqrestore(&rq->lock, flags);
++	}
++
++	raw_spin_lock_irqsave(&nr_mask_lock, flags);
++	cpumask_and(&busy, &busy, cpu_active_mask);
++	cpumask_and(&nr_mask, &nr_mask, &busy);
++	if (total >= NR_IMBALANCE_THRESHOLD && cpumask_test_cpu(cpu, &busy))
+ 		cpumask_set_cpu(cpu, &nr_mask);
+-	} else {
++	else
+ 		cpumask_clear_cpu(cpu, &nr_mask);
+-	}
+-}
+-
+-bool should_force_spread_tasks(void) {
+-	return !cpumask_empty(&nr_mask);
++	raw_spin_unlock_irqrestore(&nr_mask_lock, flags);
++}
++
++bool should_force_spread_tasks(void)
++{
++	unsigned long flags;
++	bool spread;
++
++	raw_spin_lock_irqsave(&nr_mask_lock, flags);
++	spread = cpumask_intersects(&nr_mask, cpu_active_mask);
++	raw_spin_unlock_irqrestore(&nr_mask_lock, flags);
++	return spread;
+ }
+ 
+ #ifdef CONFIG_CGROUP_SCHED
+@@ -1044,6 +1064,18 @@
+ 	return tsk && test_task_ux(tsk) && test_task_ux_depth(tsk->ux_depth);
+ }
+ 
++void sched_assist_set_binder_ux(struct task_struct *task, int flag)
++{
++	struct rq_flags rf;
++	struct rq *rq;
++
++	rq = task_rq_lock(task, &rf);
++	WRITE_ONCE(task->ux_state, flag == 0 ? 0 :
++		(flag == 1 ? SA_TYPE_LIGHT : SA_TYPE_HEAVY));
++	WRITE_ONCE(task->ux_depth, 0);
++	task_rq_unlock(rq, task, &rf);
++}
++
+ void ux_init_rq_data(struct rq *rq)
+ {
+ 	if (!rq) {
+@@ -1052,8 +1084,6 @@
+ 
+ 	INIT_LIST_HEAD(&rq->ux_thread_list);
+ #ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
+-	cpumask_clear(&nr_mask);
+-
+ 	per_cpu(task_lb_count, cpu_of(rq)).ux_low = 0;
+ 	per_cpu(task_lb_count, cpu_of(rq)).ux_high = 0;
+ 	per_cpu(task_lb_count, cpu_of(rq)).top_low = 0;

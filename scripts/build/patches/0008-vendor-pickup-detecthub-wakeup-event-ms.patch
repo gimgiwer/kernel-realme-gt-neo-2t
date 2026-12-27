@@ -1,0 +1,11 @@
+--- a/oplus/sensor/kernel/oplus_virtual_sensor/sensors/pickup_detecthub/pickup_detecthub.c
++++ b/oplus/sensor/kernel/oplus_virtual_sensor/sensors/pickup_detecthub/pickup_detecthub.c
+@@ -97,7 +97,7 @@
+         #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0))
+         __pm_wakeup_event(&pick_up_wake_lock, msecs_to_jiffies(100));
+         #else
+-        __pm_wakeup_event(pick_up_wake_lock, msecs_to_jiffies(100));
++        __pm_wakeup_event(pick_up_wake_lock, 100);
+        #endif
+         pickup_detect_data_report(event);
+     } else if (event->flush_action == FLUSH_ACTION) {

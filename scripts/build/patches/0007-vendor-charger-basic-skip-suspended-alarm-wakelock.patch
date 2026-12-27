@@ -1,0 +1,27 @@
+--- a/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c
++++ b/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c
+@@ -2025,13 +2025,16 @@
+ {
+ 	struct charger_manager *info =
+ 	container_of(alarm, struct charger_manager, charger_timer);
++#ifndef OPLUS_FEATURE_CHG_BASIC
+ 	unsigned long flags;
++#endif
+ 
+ 	if (info->is_suspend == false) {
+ 		chr_err("%s: not suspend, wake up charger\n", __func__);
+ 		_wake_up_charger(info);
+ 	} else {
+ 		chr_err("%s: alarm timer timeout\n", __func__);
++#ifndef OPLUS_FEATURE_CHG_BASIC
+ 		spin_lock_irqsave(&info->slock, flags);
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0))
+ 		if (!info->charger_wakelock.active)
+@@ -2041,6 +2044,7 @@
+ 			__pm_stay_awake(info->charger_wakelock);
+ #endif
+ 		spin_unlock_irqrestore(&info->slock, flags);
++#endif
+ 	}
+ 
+ 	return ALARMTIMER_NORESTART;

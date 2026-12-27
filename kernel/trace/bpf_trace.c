@@ -547,6 +547,94 @@ static const struct bpf_func_proto bpf_probe_read_str_proto = {
 	.arg3_type	= ARG_ANYTHING,
 };
 
+#ifdef CONFIG_ARM64
+static __always_inline long trace_read_split(void *dst, u32 size,
+					  const void *src, bool user, bool str)
+{
+	unsigned long addr = (unsigned long)src;
+	const void __user *up = (const void __user *)src;
+	long ret = -EFAULT;
+
+	if (!size)
+		return 0;
+	if (user) {
+		if (addr > USER_DS || size - 1 > USER_DS - addr)
+			goto out;
+		ret = str ? strncpy_from_unsafe_user(dst, up, size) :
+			    probe_user_read(dst, up, size);
+		if (str && !ret)
+			ret = 1; /* Empty string in this tree's user helper. */
+	} else {
+		if (addr < VA_START || size - 1 > ULONG_MAX - addr)
+			goto out;
+		ret = str ? strncpy_from_unsafe(dst, src, size) :
+			    probe_kernel_read(dst, src, size);
+	}
+out:
+	if (ret < 0)
+		memset(dst, 0, size);
+	else if (str && ret < size)
+		memset((char *)dst + ret, 0, size - ret);
+	return ret;
+}
+
+BPF_CALL_3(bpf_probe_read_user, void *, dst, u32, size, const void *, src)
+{
+	return trace_read_split(dst, size, src, true, false);
+}
+
+static const struct bpf_func_proto bpf_probe_read_user_proto = {
+	.func		= bpf_probe_read_user,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg2_type	= ARG_CONST_SIZE_OR_ZERO,
+	.arg3_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_3(bpf_probe_read_kernel, void *, dst, u32, size, const void *, src)
+{
+	return trace_read_split(dst, size, src, false, false);
+}
+
+static const struct bpf_func_proto bpf_probe_read_kernel_proto = {
+	.func		= bpf_probe_read_kernel,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg2_type	= ARG_CONST_SIZE_OR_ZERO,
+	.arg3_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_3(bpf_probe_read_user_str, void *, dst, u32, size, const void *, src)
+{
+	return trace_read_split(dst, size, src, true, true);
+}
+
+static const struct bpf_func_proto bpf_probe_read_user_str_proto = {
+	.func		= bpf_probe_read_user_str,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg2_type	= ARG_CONST_SIZE_OR_ZERO,
+	.arg3_type	= ARG_ANYTHING,
+};
+
+BPF_CALL_3(bpf_probe_read_kernel_str, void *, dst, u32, size, const void *, src)
+{
+	return trace_read_split(dst, size, src, false, true);
+}
+
+static const struct bpf_func_proto bpf_probe_read_kernel_str_proto = {
+	.func		= bpf_probe_read_kernel_str,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg2_type	= ARG_CONST_SIZE_OR_ZERO,
+	.arg3_type	= ARG_ANYTHING,
+};
+#endif
+
 static const struct bpf_func_proto *
 tracing_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 {
@@ -559,6 +647,16 @@ tracing_func_proto(enum bpf_func_id func_id, const struct bpf_prog *prog)
 		return &bpf_map_delete_elem_proto;
 	case BPF_FUNC_probe_read:
 		return &bpf_probe_read_proto;
+#ifdef CONFIG_ARM64
+	case BPF_FUNC_probe_read_user:
+		return &bpf_probe_read_user_proto;
+	case BPF_FUNC_probe_read_kernel:
+		return &bpf_probe_read_kernel_proto;
+	case BPF_FUNC_probe_read_user_str:
+		return &bpf_probe_read_user_str_proto;
+	case BPF_FUNC_probe_read_kernel_str:
+		return &bpf_probe_read_kernel_str_proto;
+#endif
 	case BPF_FUNC_ktime_get_ns:
 		return &bpf_ktime_get_ns_proto;
 	case BPF_FUNC_ktime_get_boot_ns:

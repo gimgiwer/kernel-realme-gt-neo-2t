@@ -2871,7 +2871,10 @@ static int mt6360_chg_mivr_task_threadfn(void *data)
 
 	dev_info(mpci->dev, "%s ++\n", __func__);
 	while (!kthread_should_stop()) {
-		wait_event(mpci->waitq, atomic_read(&mpci->mivr_cnt) > 0);
+		wait_event(mpci->waitq, kthread_should_stop() ||
+			   atomic_read(&mpci->mivr_cnt) > 0);
+		if (kthread_should_stop())
+			break;
 		mt_dbg(mpci->dev, "%s: enter mivr thread\n", __func__);
 		pm_stay_awake(mpci->dev);
 		/* check real mivr stat or not */
@@ -3986,13 +3989,14 @@ static int mt6360_pmu_chg_probe(struct platform_device *pdev)
 	ret = device_create_file(mpci->dev, &dev_attr_shipping_mode);
 	if (ret < 0) {
 		dev_notice(&pdev->dev, "create shipping attr fail\n");
-		goto err_register_chg_dev;
+		goto err_stop_mivr;
 	}
 	/* for trigger unfinish pe pattern */
 	mpci->pe_wq = create_singlethread_workqueue("pe_pattern");
 	if (!mpci->pe_wq) {
 		dev_err(mpci->dev, "%s: create pe_pattern work queue fail\n",
 			__func__);
+		ret = -ENOMEM;
 		goto err_shipping_mode_attr;
 	}
 	INIT_WORK(&mpci->pe_work, mt6360_trigger_pep_work_handler);
@@ -4016,6 +4020,8 @@ static int mt6360_pmu_chg_probe(struct platform_device *pdev)
 	return 0;
 err_shipping_mode_attr:
 	device_remove_file(mpci->dev, &dev_attr_shipping_mode);
+err_stop_mivr:
+	kthread_stop(mpci->mivr_task);
 err_register_chg_dev:
 	charger_device_unregister(mpci->chg_dev);
 err_mutex_init:
@@ -4037,11 +4043,8 @@ static int mt6360_pmu_chg_remove(struct platform_device *pdev)
 	dev_dbg(mpci->dev, "%s\n", __func__);
 	flush_workqueue(mpci->pe_wq);
 	destroy_workqueue(mpci->pe_wq);
-	if (mpci->mivr_task) {
+	if (mpci->mivr_task)
 		kthread_stop(mpci->mivr_task);
-		atomic_inc(&mpci->mivr_cnt);
-		wake_up(&mpci->waitq);
-	}
 	device_remove_file(mpci->dev, &dev_attr_shipping_mode);
 	charger_device_unregister(mpci->chg_dev);
 	mutex_destroy(&mpci->tchg_lock);

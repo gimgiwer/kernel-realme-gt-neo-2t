@@ -128,7 +128,7 @@ static int mtu3_ep_enable(struct mtu3_ep *mep)
 	mep->slot = usb_endpoint_xfer_int(desc) ? 0 : mtu->slot;
 
 	/* reserve ep slot for super speed */
-	if (mep->slot && mtu->g.speed >= MTU3_SPEED_SUPER) {
+	if (mep->slot && mtu->g.speed >= USB_SPEED_SUPER) {
 		switch (mtu->ep_slot_mode) {
 		case MTU3_EP_SLOT_MAX:
 			mep->slot = MTU3_U3_IP_SLOT_MAX;
@@ -771,10 +771,12 @@ void mtu3_gadget_cleanup(struct mtu3 *mtu)
 
 void mtu3_gadget_resume(struct mtu3 *mtu)
 {
+	struct usb_gadget_driver *driver = mtu->gadget_driver;
+
 	dev_dbg(mtu->dev, "gadget RESUME\n");
-	if (mtu->gadget_driver && mtu->gadget_driver->resume) {
+	if (driver && driver->resume) {
 		spin_unlock(&mtu->lock);
-		mtu->gadget_driver->resume(&mtu->g);
+		driver->resume(&mtu->g);
 		spin_lock(&mtu->lock);
 	}
 }
@@ -782,10 +784,12 @@ void mtu3_gadget_resume(struct mtu3 *mtu)
 /* called when SOF packets stop for 3+ msec or enters U3 */
 void mtu3_gadget_suspend(struct mtu3 *mtu)
 {
+	struct usb_gadget_driver *driver = mtu->gadget_driver;
+
 	dev_dbg(mtu->dev, "gadget SUSPEND\n");
-	if (mtu->gadget_driver && mtu->gadget_driver->suspend) {
+	if (driver && driver->suspend) {
 		spin_unlock(&mtu->lock);
-		mtu->gadget_driver->suspend(&mtu->g);
+		driver->suspend(&mtu->g);
 		spin_lock(&mtu->lock);
 	}
 }
@@ -793,10 +797,12 @@ void mtu3_gadget_suspend(struct mtu3 *mtu)
 /* called when VBUS drops below session threshold, and in other cases */
 void mtu3_gadget_disconnect(struct mtu3 *mtu)
 {
+	struct usb_gadget_driver *driver = mtu->gadget_driver;
+
 	dev_dbg(mtu->dev, "gadget DISCONNECT\n");
-	if (mtu->gadget_driver && mtu->gadget_driver->disconnect) {
+	if (driver && driver->disconnect) {
 		spin_unlock(&mtu->lock);
-		mtu->gadget_driver->disconnect(&mtu->g);
+		driver->disconnect(&mtu->g);
 		spin_lock(&mtu->lock);
 	}
 

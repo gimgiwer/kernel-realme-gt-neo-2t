@@ -5,7 +5,7 @@ import errno
 import struct
 
 IOCTL = 0x407A6900
-MAX_TID = 32768
+MAX_TID = 4194304  # PID_MAX_LIMIT on 64-bit Linux
 
 
 def encode_write(tid: int, flag: int) -> bytes:
@@ -47,3 +47,10 @@ def test_rejects_invalid_values() -> None:
         assert exc.errno == errno.EINVAL
     else:
         raise AssertionError("invalid flag accepted")
+
+
+if __name__ == "__main__":
+    test_write_format()
+    test_ioctl_layout()
+    test_rejects_invalid_values()
+    print("OK")

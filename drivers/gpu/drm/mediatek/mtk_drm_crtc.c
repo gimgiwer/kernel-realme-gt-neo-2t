@@ -5505,7 +5505,7 @@ unsigned int mtk_drm_dump_wk_lock(
 
 		len += scnprintf(stringbuf + len, buf_len - len,
 			 "CRTC%d wk active:%d;  ", i,
-			 mtk_crtc->wk_lock->active);
+			 mtk_crtc->wk_lock && mtk_crtc->wk_lock->active);
 	}
 
 	len += scnprintf(stringbuf + len, buf_len - len, "\n\n");
@@ -8593,18 +8593,9 @@ int mtk_drm_crtc_create(struct drm_device *drm_dev,
 				kthread_run(mtk_drm_sf_pf_release_thread,
 					    mtk_crtc, "sf_pf_release_thread");
 
-	/* init wakelock resources */
-	{
-		unsigned int len = 21;
-
-		mtk_crtc->wk_lock_name = vzalloc(len * sizeof(char));
-
-		snprintf(mtk_crtc->wk_lock_name, len * sizeof(char),
-			 "disp_crtc%u_wakelock",
-			 drm_crtc_index(&mtk_crtc->base));
-
-		mtk_crtc->wk_lock = wakeup_source_register(NULL, "mtk_crtc->wk_lock");
-	}
+	mtk_crtc->wk_lock = wakeup_source_register(NULL, "mtk_crtc->wk_lock");
+	if (!mtk_crtc->wk_lock)
+		DDPPR_ERR("failed to register CRTC wakeup source\n");
 
 #ifdef MTK_DRM_FB_LEAK
 	mtk_crtc->signal_present_fece_task = kthread_create(

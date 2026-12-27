@@ -683,7 +683,10 @@ static void cmdq_task_exec(struct cmdq_pkt *pkt, struct cmdq_thread *thread)
 	cmdq = dev_get_drvdata(thread->chan->mbox->dev);
 
 	/* Client should not flush new tasks if suspended. */
-	WARN_ON(cmdq->suspended);
+	if (unlikely(READ_ONCE(cmdq->suspended))) {
+		cmdq_task_callback(pkt, -ESHUTDOWN);
+		return;
+	}
 
 	buf = list_first_entry_or_null(&pkt->buf, typeof(*buf),
 			list_entry);
@@ -1361,7 +1364,7 @@ void cmdq_thread_dump(struct mbox_chan *chan, struct cmdq_pkt *cl_pkt,
 
 	struct cmdq_pkt *pkt = NULL;
 	u32 warn_rst, en, suspend, status, irq, irq_en, curr_pa, end_pa, cnt,
-		wait_token, cfg, prefetch, pri = 0;
+		wait_token, cfg, pri = 0;
 	size_t size = 0;
 	u64 *end_va, *curr_va = NULL, inst = 0, last_inst[2] = {0};
 	void *va_base = NULL;
@@ -1390,7 +1393,7 @@ void cmdq_thread_dump(struct mbox_chan *chan, struct cmdq_pkt *cl_pkt,
 	cnt = readl(thread->base + CMDQ_THR_CNT);
 	wait_token = readl(thread->base + CMDQ_THR_WAIT_TOKEN);
 	cfg = readl(thread->base + CMDQ_THR_CFG);
-	prefetch = readl(thread->base + CMDQ_THR_PREFETCH);
+	readl(thread->base + CMDQ_THR_PREFETCH);
 
 	list_for_each_entry(task, &thread->task_busy_list, list_entry) {
 		empty = false;
@@ -1688,7 +1691,7 @@ static int cmdq_suspend(struct device *dev)
 	int i;
 	bool task_running = false;
 
-	cmdq->suspended = true;
+	WRITE_ONCE(cmdq->suspended, true);
 
 	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++) {
 		thread = &cmdq->thread[i];
@@ -1715,7 +1718,7 @@ static int cmdq_resume(struct device *dev)
 
 	WARN_ON(clk_prepare(cmdq->clock) < 0);
 	WARN_ON(clk_prepare(cmdq->clock_timer) < 0);
-	cmdq->suspended = false;
+	WRITE_ONCE(cmdq->suspended, false);
 	return 0;
 }
 
@@ -2168,6 +2171,7 @@ void cmdq_mbox_disable(void *chan)
 	WARN_ON(user_usage < 0);
 	if (user_usage < 0) {
 		atomic_inc(&thread->user_usage);
+		atomic_inc(&cmdq->user);
 		cmdq_util_user_err(chan, "%s thd%d, usage:%d, cannot disable",
 				__func__, thread->idx, user_usage);
 		return;
@@ -2372,19 +2376,9 @@ s32 cmdq_task_get_pkt_from_thread(struct mbox_chan *chan,
 	struct cmdq_thread *thread;
 	struct cmdq_task *task;
 	u32 pkt_num = 0;
-	u32 tmp_num = 0;
 	unsigned long flags;
 
 	if (!chan || !pkt_list_out || !pkt_count_out) {
-		if (chan) {
-			thread = chan->con_priv;
-			list_for_each_entry(task, &thread->task_busy_list,
-				list_entry) {
-				tmp_num++;
-			}
-
-		}
-
 		if (pkt_count_out)
 			*pkt_count_out = pkt_num;
 

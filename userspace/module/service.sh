@@ -52,10 +52,6 @@ fi
         fi
     ) >/dev/null 2>&1 &
 
-    # Telemetry and logging
-    setprop persist.sys.hans.enable false
-    setprop sys.hans.enable false
-
     # Stop MediaTek debug & baseband loggers
     for svc in emdlogger connsyslogger mobile_log_d bt_dump wifi_dump lbs_dbg netdiag; do
         stop "$svc" 2>/dev/null

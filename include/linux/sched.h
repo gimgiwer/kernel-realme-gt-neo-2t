@@ -1384,7 +1384,7 @@ struct task_struct {
 	int ux_depth;
 	u64 enqueue_time;
 	u64 inherit_ux_start;
-#ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
+#if defined(CONFIG_OPLUS_FEATURE_SCHED_SPREAD) && !defined(CONFIG_ARM64)
         int lb_state;
         int ld_flag;
 #endif
@@ -1524,6 +1524,12 @@ struct task_struct {
 	 */
 	struct sysv_sem			sysvsem;
 	struct sysv_shm			sysvshm;
+#endif
+
+#if defined(OPLUS_FEATURE_SCHED_ASSIST) && defined(CONFIG_OPLUS_FEATURE_SCHED_SPREAD) && defined(CONFIG_ARM64) && !defined(__GENKSYMS__)
+	/* Keep stock task_struct layout (thread == 3168) and genksyms CRCs for prebuilt vendor modules. */
+	int				lb_state;
+	int				ld_flag;
 #endif
 
 	/*

@@ -1538,12 +1538,20 @@ s32 cmdq_pkt_finalize_loop(struct cmdq_pkt *pkt)
 EXPORT_SYMBOL(cmdq_pkt_finalize_loop);
 
 #if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
+void cmdq_pkt_err_dump_cb(struct cmdq_cb_data data);
+
 static struct cmdq_flush_item *cmdq_prepare_flush_tiem(struct cmdq_pkt *pkt)
 {
-	struct cmdq_flush_item *item;
+	struct cmdq_flush_item *item = pkt->flush_item;
 
-	kfree(pkt->flush_item);
-	pkt->flush_item = NULL;
+	if (item) {
+		if (pkt->err_cb.cb == cmdq_pkt_err_dump_cb) {
+			pkt->err_cb.cb = item->err_cb;
+			pkt->err_cb.data = item->err_data;
+		}
+		kfree(item);
+		pkt->flush_item = NULL;
+	}
 
 	item = kzalloc(sizeof(*item), GFP_KERNEL);
 	if (!item)

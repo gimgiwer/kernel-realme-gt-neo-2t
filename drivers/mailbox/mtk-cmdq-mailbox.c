@@ -684,6 +684,8 @@ static void cmdq_task_exec(struct cmdq_pkt *pkt, struct cmdq_thread *thread)
 
 	/* Client should not flush new tasks if suspended. */
 	if (unlikely(READ_ONCE(cmdq->suspended))) {
+		cmdq_err("cmdq suspended, reject pkt:%p thread:%u",
+			pkt, thread->idx);
 		cmdq_task_callback(pkt, -ESHUTDOWN);
 		return;
 	}

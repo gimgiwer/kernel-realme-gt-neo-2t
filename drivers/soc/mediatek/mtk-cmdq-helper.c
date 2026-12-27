@@ -1636,12 +1636,16 @@ static void cmdq_flush_async_cb(struct cmdq_cb_data data)
 
 	cmdq_log("%s pkt:%p", __func__, pkt);
 
+	if (data.err && !item->err)
+		item->err = data.err;
+
 	if (data.err == -EINVAL)
 		cmdq_pkt_err_irq_dump(pkt);
 
-	if (item->cb)
+	if (item->cb && pkt->task_alloc)
 		item->cb(user_data);
-	complete(&pkt->cmplt);
+	if (pkt->task_alloc)
+		complete(&pkt->cmplt);
 }
 #endif
 
@@ -1834,9 +1838,17 @@ s32 cmdq_pkt_flush_async(struct cmdq_pkt *pkt,
 #endif
 
 	mutex_lock(&client->chan_mutex);
+	pkt->task_alloc = false;
+#if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
+	reinit_completion(&pkt->cmplt);
+#endif
 	err = mbox_send_message(client->chan, pkt);
-	if (!pkt->task_alloc)
+	if (err >= 0 && !pkt->task_alloc)
+#if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
+		err = item->err ? item->err : -ENOMEM;
+#else
 		err = -ENOMEM;
+#endif
 	/* We can send next packet immediately, so just call txdone. */
 	mbox_client_txdone(client->chan, 0);
 	mutex_unlock(&client->chan_mutex);
@@ -1952,7 +1964,10 @@ static void cmdq_pkt_flush_q_wait_work(struct work_struct *w)
 		struct cmdq_flush_item, work);
 	int ret;
 
-	ret = cmdq_pkt_wait_complete(item_q->pkt);
+	if (item_q->err < 0)
+		ret = item_q->err;
+	else
+		ret = cmdq_pkt_wait_complete(item_q->pkt);
 	if (item_q->cb) {
 		struct cmdq_cb_data data = {.data = item_q->data, .err = ret};
 
@@ -2005,10 +2020,19 @@ s32 cmdq_pkt_flush_threaded(struct cmdq_pkt *pkt,
 		struct cmdq_cb_data data = {.data = item_q, .err = 0};
 
 		cmdq_pkt_flush_q_cb(data);
+	} else if (err == -ESHUTDOWN) {
+		struct cmdq_cb_data data = {.data = item_q, .err = err};
+
+		cmdq_pkt_flush_q_cb(data);
+		return 0;
+	} else {
+		kfree(item_q);
 	}
 #else
 	INIT_WORK(&item_q->work, cmdq_pkt_flush_q_cb_work);
 	err = cmdq_pkt_flush_async(pkt, cmdq_pkt_flush_q_cb, item_q);
+	if (err < 0)
+		kfree(item_q);
 #endif
 	return err;
 }

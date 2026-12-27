@@ -33,6 +33,12 @@ def test_ioctl_layout() -> None:
     assert encode_ioctl(42, 1) == b"*\x00\x00\x00\x01\x00\x00\x00"
 
 
+def test_accepts_tids_above_legacy_limit() -> None:
+    for tid in (32769, MAX_TID):
+        assert encode_write(tid, 2) == f"p {tid} 2".encode("ascii")
+        assert encode_ioctl(tid, 1) == struct.pack("<ii", tid, 1)
+
+
 def test_rejects_invalid_values() -> None:
     for tid in (0, MAX_TID + 1):
         try:
@@ -52,5 +58,6 @@ def test_rejects_invalid_values() -> None:
 if __name__ == "__main__":
     test_write_format()
     test_ioctl_layout()
+    test_accepts_tids_above_legacy_limit()
     test_rejects_invalid_values()
     print("OK")

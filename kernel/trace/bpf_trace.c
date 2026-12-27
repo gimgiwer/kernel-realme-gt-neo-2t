@@ -552,12 +552,14 @@ static __always_inline long trace_read_split(void *dst, u32 size,
 					  const void *src, bool user, bool str)
 {
 	unsigned long addr = (unsigned long)src;
-	const void __user *up = (const void __user *)src;
+	const void __user *up;
 	long ret = -EFAULT;
 
 	if (!size)
 		return 0;
 	if (user) {
+		addr = untagged_addr(addr);
+		up = (const void __user *)addr;
 		if (addr > USER_DS || size - 1 > USER_DS - addr)
 			goto out;
 		ret = str ? strncpy_from_unsafe_user(dst, up, size) :

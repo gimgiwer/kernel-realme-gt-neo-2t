@@ -45,7 +45,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 如果内置守护进程 `/system_ext/bin/neocore-power-sync` 可执行且 `/system_ext/etc/init/init.rmx3357_defaults.rc` 中声明了 `service neocore_power_sync `，`service.sh` 会直接退出并交由该守护进程接管开机调优与模式同步。否则，`service.sh` 等待 `sys.boot_completed=1` 后再延迟 5 秒，在均衡/GT 模式下预设 GED 余量，后台启动 `power_sync.sh --boot-ready`，执行一次性系统配置并调用 `power_sync.sh --sync-bt`：
 
-- 停止联发科与 ColorOS 日志服务（`emdlogger`、`connsyslogger`、`mobile_log_d`、`bt_dump`、`wifi_dump`、`lbs_dbg`、`netdiag`、`common_dcs`、`criticallog`、`phoenix_log_manager`、`aee_aed*`），禁用 `persist.sys.hans.enable`、`sys.hans.enable` 与 `persist.vendor.aee.log.status`，关闭 `/proc/net/wlan/dbgLevel`（`0xff:0x00`），保留 `oiface` 以维持帧率调度与 GPU DVFS。
+- 停止联发科与 ColorOS 日志服务（`emdlogger`、`connsyslogger`、`mobile_log_d`、`bt_dump`、`wifi_dump`、`lbs_dbg`、`netdiag`、`common_dcs`、`criticallog`、`phoenix_log_manager`、`aee_aed*`），禁用 `persist.vendor.aee.log.status`，关闭 `/proc/net/wlan/dbgLevel`（`0xff:0x00`），保留 `oiface` 以维持帧率调度与 GPU DVFS。
 - 开启 VFS 链接与 FIFO 保护（`protected_symlinks=1`、`protected_hardlinks=1`、`protected_fifos=2`、`protected_regular=2`），将 `/proc/config.gz` 权限设为 `root:system` `0440`。
 - 设置 `/dev/cpuset/restricted/cpus`（`0-3`）、`/dev/cpuset/foreground/cpus`（`0-7`）、`sched_boost=0`、`sched_migration_cost_ns=200000`、`timer_migration=1` 及 GED GPU 参数（`gx_force_cpu_boost=0`、`boost_amp=1`）。每次回退写入（`dvfs_margin_value=15`、`gx_fb_dvfs_margin=150`）前会检查当前是否处于均衡/GT 模式或节点不存在，省电模式下跳过写入。
 - 重新应用 UFS `/sys/block/sd*/queue` 参数（`nr_requests=256`、`read_ahead_kb=256`、`rq_affinity=1`、`nomerges=0`、`add_random=0`）、VM 参数（`swappiness=100`、`watermark_scale_factor=150`、`vfs_cache_pressure=100`）与 TCP 参数（`tcp_congestion_control=cubic`、`tcp_ecn=2`、`tcp_slow_start_after_idle=0`、`tcp_autocorking=0`、`tcp_fastopen=3`）。默认 I/O 调度器 `noop` 已在内核中启用（`CONFIG_DEFAULT_IOSCHED="noop"`）。

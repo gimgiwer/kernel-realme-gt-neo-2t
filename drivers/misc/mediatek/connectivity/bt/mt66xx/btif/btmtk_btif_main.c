@@ -1491,6 +1491,25 @@ static int btmtk_btif_internal_trx_common(uint8_t *buf, uint32_t count,
 	return 0;
 }
 
+void btmtk_btif_internal_trx_reset(void)
+{
+	struct btmtk_btif_dev *cif_dev;
+	unsigned long flags;
+
+	if (!g_sbdev || !g_sbdev->cif_dev)
+		return;
+	cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+	++cif_dev->internal_trx.seq;
+	cif_dev->internal_trx.active = false;
+	cif_dev->internal_trx.draining = false;
+	cif_dev->internal_trx.cb = NULL;
+	cif_dev->internal_trx.result = -ECANCELED;
+	cif_dev->dy_pwr.cb = NULL;
+	complete_all(&cif_dev->internal_trx.comp);
+	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+}
+
 int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count,
 									BT_RX_EVT_HANDLER_CB cb,
 									bool send_to_stack,

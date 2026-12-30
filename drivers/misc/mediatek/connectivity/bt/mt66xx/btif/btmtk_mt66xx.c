@@ -1729,14 +1729,7 @@ int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal)
 	btmtk_rx_flush();
 #endif
 
-	{
-		unsigned long flags;
-
-		spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
-		if (!cif_dev->internal_trx.active)
-			cif_dev->internal_trx.draining = false;
-		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
-	}
+	btmtk_btif_internal_trx_reset();
 
 #if SUPPORT_BT_THREAD
 	/* 6. Create TX thread with PS state machine */
@@ -1929,6 +1922,7 @@ int32_t btmtk_set_power_off(struct hci_dev *hdev, u_int8_t for_precal)
 	cif_dev->tx_thread = NULL;
 	skb_queue_purge(&cif_dev->tx_queue);
 #endif
+	btmtk_btif_internal_trx_reset();
 
 	/* 3. BGFSYS hardware and MCU shut down */
 	bt_hw_and_mcu_off();

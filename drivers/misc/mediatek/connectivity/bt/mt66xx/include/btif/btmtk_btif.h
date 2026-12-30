@@ -514,6 +514,7 @@ static inline int osal_strtol(const char *str, unsigned int adecimal, long *res)
 
 int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal);
 int32_t btmtk_set_power_off(struct hci_dev *hdev, u_int8_t for_precal);
+void btmtk_btif_internal_trx_reset(void);
 int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count, BT_RX_EVT_HANDLER_CB cb, bool send_to_stack, bool is_blocking);
 int btmtk_btif_internal_trx_dy_pwr(uint8_t *buf, uint32_t count,
 				   BT_RX_EVT_HANDLER_CB cb,

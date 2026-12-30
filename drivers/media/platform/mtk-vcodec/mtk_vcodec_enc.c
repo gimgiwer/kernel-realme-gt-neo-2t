@@ -3,6 +3,7 @@
  * Copyright (c) 2019 MediaTek Inc.
  */
 
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
@@ -1210,18 +1211,30 @@ static int vidioc_venc_s_fmt_cap(struct file *file, void *priv,
 	}
 
 	if (ctx->state == MTK_STATE_FREE) {
+		u32 cid = 0;
+		int default_level = ctx->enc_params.level;
+		struct v4l2_ctrl *ctrl;
+
 		switch (q_data->fmt->fourcc) {
 		case V4L2_PIX_FMT_H264:
-			ctx->enc_params.level = V4L2_MPEG_VIDEO_H264_LEVEL_1_0;
+			cid = V4L2_CID_MPEG_VIDEO_H264_LEVEL;
+			default_level = V4L2_MPEG_VIDEO_H264_LEVEL_1_0;
 			break;
 		case V4L2_PIX_FMT_H265:
-			ctx->enc_params.level = V4L2_MPEG_VIDEO_HEVC_LEVEL_4;
+			cid = V4L2_CID_MPEG_VIDEO_HEVC_LEVEL;
+			default_level = V4L2_MPEG_VIDEO_HEVC_LEVEL_4;
 			break;
 		case V4L2_PIX_FMT_MPEG4:
-			ctx->enc_params.level = V4L2_MPEG_VIDEO_MPEG4_LEVEL_0;
+			cid = V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL;
+			default_level = V4L2_MPEG_VIDEO_MPEG4_LEVEL_0;
 			break;
 		default:
 			break;
+		}
+		if (cid) {
+			ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl, cid);
+			ctx->enc_params.level = ctrl ?
+				v4l2_ctrl_g_ctrl(ctrl) : default_level;
 		}
 		ret = venc_if_init(ctx, q_data->fmt->fourcc);
 		if (ret) {

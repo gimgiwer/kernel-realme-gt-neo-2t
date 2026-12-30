@@ -1015,6 +1015,7 @@ static void oplus_score_set_foreground_uid(struct nlattr *nla)
 	for (i = 0; i < MAX_LINK_NUM; i++) {
 		downlink_score_info[i].downlink_retrans_packets = 0;
 		downlink_score_info[i].downlink_packets = 0;
+		downlink_score_info[i].downlink_bytes = 0;
 		/*downlink_score_info[i].downlink_score = MAX_LINK_SCORE;*/
 	}
 	spin_unlock_bh(&downlink_score_lock);

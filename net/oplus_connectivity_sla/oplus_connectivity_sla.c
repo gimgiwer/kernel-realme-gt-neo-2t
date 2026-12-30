@@ -210,6 +210,7 @@ static int video_app_network = WLAN0_INDEX; //init
 static struct oplus_white_app_info white_app_list;
 static struct oplus_dual_sta_info dual_wifi_app_list;
 static struct oplus_dual_sta_info dual_wifi_download_app_list;
+static int dual_sta_dl_weight[2];
 static struct oplus_dual_sta_info video_app_list;
 static struct oplus_sla_game_info game_info[GAME_NUM];
 static int game_mark = 0; //for proc debug
@@ -493,6 +494,7 @@ static int sla_skb_reroute(struct sk_buff *skb, struct nf_conn *ct,
 static u32 get_skb_mark_by_weight(void)
 {
 	int i = 0;
+	u32 cum_weight = 0;
 	u32 sla_random = prandom_u32() & 0x7FFFFFFF;
 
 	/*0x147AE15 = 0x7FFFFFFF /100 + 1; for we let the weight * 100 to void
@@ -501,7 +503,8 @@ static u32 get_skb_mark_by_weight(void)
 	for (i = 0; i < IFACE_NUM; i++) {
 		if (oplus_sla_info[i].if_up &&
 			oplus_sla_info[i].weight > 0) {
-			if (sla_random < (u64)0x147AE15U * (u32)oplus_sla_info[i].weight) {
+			cum_weight += (u32)oplus_sla_info[i].weight;
+			if (sla_random < (u64)0x147AE15U * cum_weight) {
 				return oplus_sla_info[i].mark;
 			}
 		}
@@ -1273,9 +1276,9 @@ static int oplus_sla_update_dual_sta_download_weight(struct nlattr *nla)
 	    weight[0] + weight[1] != 100)
 		return -EINVAL;
 	sla_write_lock();
-	oplus_sla_info[0].weight = weight[0];
-	oplus_sla_info[1].weight = weight[1];
-	debug("dual_sta_dl_weight: %u:%u\n", oplus_sla_info[0].weight, oplus_sla_info[1].weight);
+	dual_sta_dl_weight[0] = weight[0];
+	dual_sta_dl_weight[1] = weight[1];
+	debug("dual_sta_dl_weight: %d:%d\n", dual_sta_dl_weight[0], dual_sta_dl_weight[1]);
 	sla_write_unlock();
 	return 0;
 }

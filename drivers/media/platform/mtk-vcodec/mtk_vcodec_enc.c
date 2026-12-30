@@ -299,18 +299,22 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_H264_LEVEL val = %d",
 			       ctrl->val);
-		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
-				V4L2_PIX_FMT_H264, ctrl->val, 0))
-			return -EINVAL;
-		p->level = ctrl->val;
+		if (ctx->m2m_ctx) {
+			if (!vidioc_venc_check_supported_profile_level(
+					V4L2_PIX_FMT_H264, ctrl->val, 0))
+				return -EINVAL;
+			p->level = ctrl->val;
+		}
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_HEVC_LEVEL val = %d",
 			       ctrl->val);
-		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
-				V4L2_PIX_FMT_H265, ctrl->val, 0))
-			return -EINVAL;
-		p->level = ctrl->val;
+		if (ctx->m2m_ctx) {
+			if (!vidioc_venc_check_supported_profile_level(
+					V4L2_PIX_FMT_H265, ctrl->val, 0))
+				return -EINVAL;
+			p->level = ctrl->val;
+		}
 		break;
 	case V4L2_CID_MPEG_VIDEO_HEVC_TIER:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_HEVC_TIER val = %d",
@@ -320,10 +324,12 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL val = %d",
 			       ctrl->val);
-		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
-			    V4L2_PIX_FMT_MPEG4, ctrl->val, 0))
-			return -EINVAL;
-		p->level = ctrl->val;
+		if (ctx->m2m_ctx) {
+			if (!vidioc_venc_check_supported_profile_level(
+				    V4L2_PIX_FMT_MPEG4, ctrl->val, 0))
+				return -EINVAL;
+			p->level = ctrl->val;
+		}
 		break;
 	case V4L2_CID_MPEG_VIDEO_H264_I_PERIOD:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_H264_I_PERIOD val = %d",
@@ -1204,6 +1210,19 @@ static int vidioc_venc_s_fmt_cap(struct file *file, void *priv,
 	}
 
 	if (ctx->state == MTK_STATE_FREE) {
+		switch (q_data->fmt->fourcc) {
+		case V4L2_PIX_FMT_H264:
+			ctx->enc_params.level = V4L2_MPEG_VIDEO_H264_LEVEL_1_0;
+			break;
+		case V4L2_PIX_FMT_H265:
+			ctx->enc_params.level = V4L2_MPEG_VIDEO_HEVC_LEVEL_4;
+			break;
+		case V4L2_PIX_FMT_MPEG4:
+			ctx->enc_params.level = V4L2_MPEG_VIDEO_MPEG4_LEVEL_0;
+			break;
+		default:
+			break;
+		}
 		ret = venc_if_init(ctx, q_data->fmt->fourcc);
 		if (ret) {
 			mtk_v4l2_err("venc_if_init failed=%d, codec type=%x",

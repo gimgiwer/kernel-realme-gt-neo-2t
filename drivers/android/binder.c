@@ -128,17 +128,19 @@ struct oplus_binder_ux_request {
 
 static struct proc_dir_entry *oplus_binder_proc_dir;
 
-static bool binder_ux_access_allowed(void)
+static bool binder_ux_access_allowed(struct task_struct *task)
 {
 	const kuid_t uid = current_euid();
 
-	return capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
+	return same_thread_group(task, current) ||
+		capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
 		uid_eq(uid, KUIDT_INIT(OPLUS_BINDER_UX_SYSTEM_UID));
 }
 
 static int binder_ux_validate(int tid, int flag)
 {
-	if (tid < 1 || tid > PID_MAX_LIMIT)
+	/* -1 and 0 denote the calling thread. */
+	if (tid < -1 || tid > (int)PID_MAX_LIMIT)
 		return -ESRCH;
 	if (flag < 0 || flag > 2)
 		return -EINVAL;
@@ -153,16 +155,24 @@ static int binder_ux_apply(int tid, int flag)
 	ret = binder_ux_validate(tid, flag);
 	if (ret)
 		return ret;
-	if (!binder_ux_access_allowed())
-		return -EPERM;
 
-	rcu_read_lock();
-	task = find_task_by_vpid(tid);
-	if (task)
+	if (tid == -1 || tid == 0) {
+		task = current;
 		get_task_struct(task);
-	rcu_read_unlock();
-	if (!task)
-		return -ESRCH;
+	} else {
+		rcu_read_lock();
+		task = find_task_by_vpid(tid);
+		if (task)
+			get_task_struct(task);
+		rcu_read_unlock();
+		if (!task)
+			return -ESRCH;
+	}
+
+	if (!binder_ux_access_allowed(task)) {
+		put_task_struct(task);
+		return -EPERM;
+	}
 
 	/* 0 clears, 1 marks light UX, and 2 marks heavy UX. */
 	sched_assist_set_binder_ux(task, flag);
@@ -222,14 +232,14 @@ static int binder_ux_proc_init(void)
 	oplus_binder_proc_dir = proc_mkdir("oplus_binder", NULL);
 	if (!oplus_binder_proc_dir)
 		return -ENOMEM;
-	entry = proc_create("ux_flag", 0660, oplus_binder_proc_dir,
+	entry = proc_create("ux_flag", 0666, oplus_binder_proc_dir,
 			    &binder_ux_flag_fops);
 	if (!entry) {
 		remove_proc_entry("oplus_binder", NULL);
 		oplus_binder_proc_dir = NULL;
 		return -ENOMEM;
 	}
-	/* Allow system_server (gid 1000) to open ux_flag; binder_ux_access_allowed() guards ops. */
+	/* SELinux oplus_binder_proc policy gates domains; binder_ux_access_allowed() guards targets. */
 	proc_set_user(entry, GLOBAL_ROOT_UID,
 		      KGIDT_INIT(OPLUS_BINDER_UX_SYSTEM_GID));
 	return 0;

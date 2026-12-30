@@ -3076,6 +3076,10 @@ static void mtk_nanohub_stop_workers(struct mtk_nanohub_device *device)
 	push_task = NULL;
 	del_timer_sync(&device->sync_time_timer);
 	cancel_work_sync(&device->sync_time_worker);
+#ifdef OPLUS_FEATURE_SENSOR
+	if (device->infrared_power_ctrl)
+		cancel_delayed_work_sync(&device->infrared_power_work);
+#endif
 }
 
 static int mtk_nanohub_probe(struct platform_device *pdev)

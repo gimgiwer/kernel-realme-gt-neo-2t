@@ -321,13 +321,17 @@ struct internal_trx_st {
 	bool is_dy_pwr;
 	bool active;
 	bool draining;
+	bool done;
+	bool running;
+	bool rx_busy;
+	bool resetting;
 	unsigned long drain_until;
 	int result;
 	uint32_t seq;
 	uint32_t work_seq;
 	uint16_t buf_len;
 	uint8_t buf[256];
-	struct completion comp;
+	wait_queue_head_t waitq;
 };
 
 struct btmtk_btif_dev {

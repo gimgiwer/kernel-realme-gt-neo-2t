@@ -1406,6 +1406,28 @@ int btmtk_btif_send_cmd(struct btmtk_dev *bdev, struct sk_buff *skb, int delay, 
 	return ret;
 }
 
+static bool btmtk_trx_is_done(struct internal_trx_st *trx, uint32_t seq)
+{
+	unsigned long flags;
+	bool done;
+
+	spin_lock_irqsave(&trx->lock, flags);
+	done = trx->seq != seq || trx->done;
+	spin_unlock_irqrestore(&trx->lock, flags);
+	return done;
+}
+
+static bool btmtk_trx_is_idle(struct internal_trx_st *trx)
+{
+	unsigned long flags;
+	bool idle;
+
+	spin_lock_irqsave(&trx->lock, flags);
+	idle = !trx->running && !trx->rx_busy;
+	spin_unlock_irqrestore(&trx->lock, flags);
+	return idle;
+}
+
 static int btmtk_btif_run_trx(struct btmtk_btif_dev *cif_dev, uint32_t seq)
 {
 	struct internal_trx_st *trx = &cif_dev->internal_trx;
@@ -1415,42 +1437,50 @@ static int btmtk_btif_run_trx(struct btmtk_btif_dev *cif_dev, uint32_t seq)
 	int ret;
 
 	spin_lock_irqsave(&trx->lock, flags);
-	if (!trx->active || trx->seq != seq) {
+	if (!trx->active || trx->seq != seq || trx->resetting) {
 		spin_unlock_irqrestore(&trx->lock, flags);
 		return -ECANCELED;
 	}
+	trx->running = true;
 	local_len = trx->buf_len;
 	memcpy(local_buf, trx->buf, local_len);
 	spin_unlock_irqrestore(&trx->lock, flags);
 	ret = btmtk_send_data(g_sbdev->hdev, local_buf, local_len);
 	if (ret < 0)
 		ret = -ENOMEM;
-	else if (!wait_for_completion_timeout(&trx->comp, msecs_to_jiffies(2000)))
+	else if (!wait_event_timeout(trx->waitq, btmtk_trx_is_done(trx, seq),
+				     msecs_to_jiffies(2000)))
 		ret = -ETIMEDOUT;
 	else
 		ret = 0;
 
 	spin_lock_irqsave(&trx->lock, flags);
-	if (ret && trx->seq == seq && !trx->cb) {
+	if (ret && trx->seq == seq && !trx->cb && !trx->done) {
 		/* RX owns the callback until it publishes the result. */
 		spin_unlock_irqrestore(&trx->lock, flags);
-		wait_for_completion(&trx->comp);
+		wait_event(trx->waitq, btmtk_trx_is_done(trx, seq));
 		spin_lock_irqsave(&trx->lock, flags);
 	}
 	if (trx->seq != seq) {
 		ret = -ECANCELED;
+	} else if (trx->done) {
+		/* Preserve a late RX result if it arrived right at timeout. */
+		ret = trx->result;
+		trx->draining = false;
 	} else {
 		/* Drain the late event with a bounded window before allowing another command. */
 		trx->draining = ret == -ETIMEDOUT && trx->cb;
 		if (trx->draining)
 			trx->drain_until = jiffies + msecs_to_jiffies(2000);
+	}
+	if (trx->seq == seq) {
 		trx->cb = NULL;
 		if (trx->is_dy_pwr)
 			cif_dev->dy_pwr.cb = NULL;
-		if (!ret)
-			ret = trx->result;
 		trx->active = false;
 	}
+	trx->running = false;
+	wake_up_all(&trx->waitq);
 	spin_unlock_irqrestore(&trx->lock, flags);
 	return ret;
 }
@@ -1491,12 +1521,15 @@ static int btmtk_btif_internal_trx_common(uint8_t *buf, uint32_t count,
 	if (cif_dev->internal_trx.draining &&
 	    time_after_eq(jiffies, cif_dev->internal_trx.drain_until))
 		cif_dev->internal_trx.draining = false;
-	if (cif_dev->internal_trx.active || cif_dev->internal_trx.draining) {
+	if (cif_dev->internal_trx.active || cif_dev->internal_trx.draining ||
+	    cif_dev->internal_trx.running || cif_dev->internal_trx.rx_busy ||
+	    cif_dev->internal_trx.resetting) {
 		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
 		return -EBUSY;
 	}
 	seq = ++cif_dev->internal_trx.seq;
 	cif_dev->internal_trx.active = true;
+	cif_dev->internal_trx.done = false;
 	cif_dev->internal_trx.opcode = buf[1] | (buf[2] << 8);
 	cif_dev->internal_trx.send_to_stack = send_to_stack;
 	cif_dev->internal_trx.is_dy_pwr = set_dy_pwr;
@@ -1504,7 +1537,6 @@ static int btmtk_btif_internal_trx_common(uint8_t *buf, uint32_t count,
 	cif_dev->internal_trx.buf_len = count;
 	if (set_dy_pwr)
 		cif_dev->dy_pwr.cb = dy_pwr_cb;
-	reinit_completion(&cif_dev->internal_trx.comp);
 	cif_dev->internal_trx.cb = cb;
 	if (!is_blocking)
 		cif_dev->internal_trx.work_seq = seq;
@@ -1525,15 +1557,22 @@ void btmtk_btif_internal_trx_reset(void)
 		return;
 	cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
 	spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+	cif_dev->internal_trx.resetting = true;
 	++cif_dev->internal_trx.seq;
 	cif_dev->internal_trx.active = false;
 	cif_dev->internal_trx.draining = false;
 	cif_dev->internal_trx.cb = NULL;
 	cif_dev->internal_trx.result = -ECANCELED;
 	cif_dev->dy_pwr.cb = NULL;
-	complete_all(&cif_dev->internal_trx.comp);
+	wake_up_all(&cif_dev->internal_trx.waitq);
 	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
 	cancel_work_sync(&internal_trx_work);
+	wait_event_timeout(cif_dev->internal_trx.waitq,
+			    btmtk_trx_is_idle(&cif_dev->internal_trx),
+			    msecs_to_jiffies(2000));
+	spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+	cif_dev->internal_trx.resetting = false;
+	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
 }
 
 int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count,
@@ -1617,6 +1656,7 @@ int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
 			rx_seq = cif_dev->internal_trx.seq;
 			send_to_stack = cif_dev->internal_trx.send_to_stack;
 			cif_dev->internal_trx.cb = NULL;
+			cif_dev->internal_trx.rx_busy = true;
 		}
 		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
 		if (trx_cb) {
@@ -1625,10 +1665,12 @@ int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
 			BTMTK_INFO_RAW(skb->data, (int)skb->len, "[internal trx] len[%d] RX: ", (int)skb->len);
 			cb_ret = trx_cb(skb->data, (int)skb->len);
 			spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+			cif_dev->internal_trx.rx_busy = false;
 			if (cif_dev->internal_trx.seq == rx_seq) {
 				cif_dev->internal_trx.result = cb_ret;
-				complete(&cif_dev->internal_trx.comp);
+				cif_dev->internal_trx.done = true;
 			}
+			wake_up_all(&cif_dev->internal_trx.waitq);
 			spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
 			if (!send_to_stack)
 				return -1; // do not send to stack
@@ -1691,7 +1733,7 @@ static int btmtk_cif_probe(struct platform_device *pdev)
 	/* 4. Init completion */
 	init_completion(&cif_dev->rst_comp);
 	spin_lock_init(&cif_dev->internal_trx.lock);
-	init_completion(&cif_dev->internal_trx.comp);
+	init_waitqueue_head(&cif_dev->internal_trx.waitq);
 
 	/* 5. Init semaphore */
 	sema_init(&cif_dev->halt_sem, 1);

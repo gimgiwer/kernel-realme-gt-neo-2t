@@ -271,10 +271,11 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 			       ctrl->val);
 		p->rc_mb = ctrl->val;
 		break;
+	/* Open installs shared defaults before the codec is selected. */
 	case V4L2_CID_MPEG_VIDEO_H264_PROFILE:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_H264_PROFILE val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 				V4L2_PIX_FMT_H264, ctrl->val, 1))
 			return -EINVAL;
 		p->profile = ctrl->val;
@@ -282,7 +283,7 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_HEVC_PROFILE:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_HEVC_PROFILE val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 				V4L2_PIX_FMT_H265, ctrl->val, 1))
 			return -EINVAL;
 		p->profile = ctrl->val;
@@ -290,7 +291,7 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 			    V4L2_PIX_FMT_MPEG4, ctrl->val, 1))
 			return -EINVAL;
 		p->profile = ctrl->val;
@@ -298,7 +299,7 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_H264_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_H264_LEVEL val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 				V4L2_PIX_FMT_H264, ctrl->val, 0))
 			return -EINVAL;
 		p->level = ctrl->val;
@@ -306,7 +307,7 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_HEVC_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_HEVC_LEVEL val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 				V4L2_PIX_FMT_H265, ctrl->val, 0))
 			return -EINVAL;
 		p->level = ctrl->val;
@@ -319,7 +320,7 @@ static int vidioc_venc_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL:
 		mtk_v4l2_debug(2, "V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL val = %d",
 			       ctrl->val);
-		if (!vidioc_venc_check_supported_profile_level(
+		if (ctx->m2m_ctx && !vidioc_venc_check_supported_profile_level(
 			    V4L2_PIX_FMT_MPEG4, ctrl->val, 0))
 			return -EINVAL;
 		p->level = ctrl->val;
@@ -3051,7 +3052,7 @@ int mtk_vcodec_enc_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 	memset(&cfg, 0, sizeof(cfg));
 	cfg.id = V4L2_CID_MPEG_MTK_ENCODE_REFP_MAX_FRAME_NUM;
 	cfg.type = V4L2_CTRL_TYPE_INTEGER;
-	cfg.flags = V4L2_CTRL_FLAG_VOLATILE;
+	cfg.flags = V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_READ_ONLY;
 	cfg.name = "Video encode refp max frame num";
 	cfg.min = 0;
 	cfg.max = 0x7ffffff;
@@ -3083,9 +3084,7 @@ int mtk_vcodec_enc_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 		return handler->error;
 	}
 
-	v4l2_ctrl_handler_setup(&ctx->ctrl_hdl);
-
-	return 0;
+	return v4l2_ctrl_handler_setup(&ctx->ctrl_hdl);
 }
 
 #ifdef CONFIG_VB2_MEDIATEK_DMA_CONTIG

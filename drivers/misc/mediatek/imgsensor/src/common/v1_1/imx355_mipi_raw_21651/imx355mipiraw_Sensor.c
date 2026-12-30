@@ -1254,7 +1254,7 @@ static void write_shutter(kal_uint32 shutter)
 
         write_cmos_sensor_8(0x0104, 0x01);
         write_cmos_sensor_8(0x3060,
-                read_cmos_sensor(0x3060) | (l_shift & 0x7));
+                (read_cmos_sensor_8(0x3060) & 0xf8) | (l_shift & 0x7));
         write_cmos_sensor_8(0x0340, imgsensor.frame_length >> 8);
         write_cmos_sensor_8(0x0341, imgsensor.frame_length & 0xFF);
         write_cmos_sensor_8(0x0104, 0x00);
@@ -1265,7 +1265,7 @@ static void write_shutter(kal_uint32 shutter)
         imgsensor.current_ae_effective_frame = 2;
     } else {
         write_cmos_sensor_8(0x0104, 0x01);
-        write_cmos_sensor_8(0x3060, read_cmos_sensor(0x3060) & 0xf8);
+        write_cmos_sensor_8(0x3060, read_cmos_sensor_8(0x3060) & 0xf8);
         write_cmos_sensor_8(0x0340, imgsensor.frame_length >> 8);
         write_cmos_sensor_8(0x0341, imgsensor.frame_length & 0xFF);
         write_cmos_sensor_8(0x0104, 0x00);

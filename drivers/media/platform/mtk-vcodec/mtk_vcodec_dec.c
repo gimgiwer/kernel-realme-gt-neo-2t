@@ -2869,14 +2869,16 @@ int mtk_vcodec_dec_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 	ctrl = v4l2_ctrl_new_custom(&ctx->ctrl_hdl,
 				&mtk_interlacing_ctrl, NULL);
 	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_READ_ONLY;
 
 	ctrl = v4l2_ctrl_new_custom(&ctx->ctrl_hdl,
 				&mtk_codec_type_ctrl, NULL);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_READ_ONLY;
 
 	ctrl = v4l2_ctrl_new_custom(&ctx->ctrl_hdl, &mtk_color_desc_ctrl, NULL);
 	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE;
+		ctrl->flags |= V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_READ_ONLY;
 
 
 	/* s_ctrl */
@@ -2941,7 +2943,7 @@ int mtk_vcodec_dec_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 		return ctx->ctrl_hdl.error;
 	}
 
-	v4l2_ctrl_handler_setup(&ctx->ctrl_hdl);
+	(void)v4l2_ctrl_handler_setup(&ctx->ctrl_hdl);
 	return 0;
 }
 

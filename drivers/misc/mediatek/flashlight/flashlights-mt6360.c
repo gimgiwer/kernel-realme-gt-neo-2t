@@ -126,6 +126,7 @@ static bool mt6360_soft_start_absorbed;
 static int mt6360_cur_raw;
 static int mt6360_target_raw;
 static int mt6360_thermal_cap_raw;
+static int mt6360_pt_cap_raw = 30;
 static unsigned long mt6360_ramp_step_jiffies;
 static u8 mt6360_ramp_retries;
 static u64 mt6360_enable_ns;
@@ -541,7 +542,8 @@ static int mt6360_disable(int channel)
 
 static int mt6360_write_torch_ch1_locked(int raw)
 {
-	int eff = mt6360_torch_active ? min(raw, mt6360_thermal_cap_raw) : raw;
+	int cap = min(mt6360_thermal_cap_raw, mt6360_pt_cap_raw);
+	int eff = mt6360_torch_active ? min(raw, cap) : raw;
 	int ret;
 
 	ret = flashlight_set_torch_brightness(flashlight_dev_ch1, eff);
@@ -1035,7 +1037,7 @@ static void mt6360_ramp_work_fn(struct work_struct *work)
 		mutex_unlock(&mt6360_mutex);
 		return;
 	}
-	eff = min(mt6360_target_raw, mt6360_thermal_cap_raw);
+	eff = min(mt6360_target_raw, min(mt6360_thermal_cap_raw, mt6360_pt_cap_raw));
 	/* Allow derating until the camera has successfully taken over. */
 	if (mt6360_camera_channels & BIT(MT6360_CHANNEL_CH1))
 		eff = min(eff, mt6360_cur_raw);
@@ -1120,7 +1122,7 @@ static void mt6360_thermal_work_fn(struct work_struct *work)
 			int eff;
 
 			mt6360_thermal_cap_raw = new_cap;
-			eff = min(mt6360_target_raw, mt6360_thermal_cap_raw);
+			eff = min(mt6360_target_raw, min(mt6360_thermal_cap_raw, mt6360_pt_cap_raw));
 			if (mt6360_cur_raw != eff) {
 				if (!smart_torch) {
 					if (flashlight_dev_ch1 &&
@@ -1373,9 +1375,10 @@ static int mt6360_operate(int channel, int enable)
 					int lux = (has_front && has_rear) ?
 						max(front_lux, rear_lux) :
 						(has_front ? front_lux : rear_lux);
+					int pt_max_raw = min(max_raw, mt6360_pt_cap_raw);
 					int target_raw = has_lux ?
-						min_t(int, mt6360_lux_to_raw(lux), max_raw) :
-						clamp_t(int, mt6360_last_raw_ch1, 0, max_raw);
+						min_t(int, mt6360_lux_to_raw(lux), pt_max_raw) :
+						clamp_t(int, mt6360_last_raw_ch1, 0, pt_max_raw);
 					unsigned long step_jiffies = max_t(unsigned long, 1,
 						msecs_to_jiffies(MT6360_RAMP_TOTAL_MS) /
 						max(target_raw, 1));
@@ -1675,6 +1678,9 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 			if (pt_cap > 0)
 				max_raw = min_t(int, max_raw, pt_cap - 1);
 			raw = mt6360_map_torch_ui_to_raw(ui_level, max_raw);
+			mutex_lock(&mt6360_mutex);
+			mt6360_pt_cap_raw = max_raw;
+			mutex_unlock(&mt6360_mutex);
 		}
 		duty = min_t(int, raw >> 1, mt6360_max_torch_duty());
 
@@ -1714,7 +1720,7 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 				mt6360_level_ch1 = duty;
 				if (cmd == FLASH_IOC_SET_TORCH_UI)
 					fl_arg->arg = mt6360_torch_active ?
-						min(raw, mt6360_thermal_cap_raw) :
+						min(raw, min(mt6360_thermal_cap_raw, mt6360_pt_cap_raw)) :
 						raw;
 			}
 		} else {

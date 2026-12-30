@@ -459,31 +459,32 @@ static bool sel_open_handle_status_hooked;
 static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 {
     int ret = READ_ONCE(orig_sel_open_handle_status)(inode, filp);
+    bool eligible;
+
     if (ret)
         return ret;
 
-    if (likely(ksu_get_uid_t(current_uid()) >= 10000 && ksu_selinux_hide_enabled)) {
+    eligible = ksu_get_uid_t(current_uid()) >= 10000 && READ_ONCE(ksu_selinux_hide_enabled);
+#ifdef KSU_COMPAT_USE_STATIC_KEY
+    if (static_branch_unlikely(&fake_status_initialize_key) && !READ_ONCE(fake_status)) {
+        initialize_fake_status();
+    }
+#else
+    if (!fake_status_initialize_key && !READ_ONCE(fake_status)) {
+        initialize_fake_status();
+    }
+#endif
+
+    if (likely(eligible)) {
         void *data = NULL;
         if (ksu_selinux_status_lock) {
             mutex_lock(ksu_selinux_status_lock);
             data = fake_status;
             mutex_unlock(ksu_selinux_status_lock);
         }
-        if (data) {
+        if (data)
             filp->private_data = data;
-            return 0;
-        }
     }
-
-#ifdef KSU_COMPAT_USE_STATIC_KEY
-    if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status) {
-        initialize_fake_status();
-    }
-#else
-    if (!fake_status_initialize_key && !fake_status) {
-        initialize_fake_status();
-    }
-#endif
     return 0;
 }
 
@@ -820,7 +821,7 @@ static int selinux_hide_feature_set(u64 value)
     int ret = 0;
     pr_info("selinux_hide: set to %d\n", enable);
     mutex_lock(&selinux_hide_mutex);
-    ksu_selinux_hide_enabled = enable;
+    WRITE_ONCE(ksu_selinux_hide_enabled, enable);
     if (enable) {
         if (!ksu_selinux_hide_running) {
             ret = ksu_selinux_hide_enable();

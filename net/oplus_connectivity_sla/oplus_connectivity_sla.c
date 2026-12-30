@@ -503,21 +503,6 @@ static bool is_dual_wifi_download_app(kuid_t app_uid)
 	return false;
 }
 
-static u32 get_skb_mark_by_dl_weight(void)
-{
-	u32 sla_random = prandom_u32() & 0x7FFFFFFF;
-	int w0 = dual_sta_dl_weight[0];
-	int w1 = dual_sta_dl_weight[1];
-
-	if (oplus_sla_info[0].if_up && oplus_sla_info[1].if_up &&
-	    w0 >= 0 && w1 >= 0 && w0 + w1 == 100) {
-		if (sla_random < (u64)0x147AE15U * (u32)w0)
-			return oplus_sla_info[0].mark;
-		return oplus_sla_info[1].mark;
-	}
-	return get_skb_mark_by_weight();
-}
-
 static u32 get_skb_mark_by_weight(void)
 {
 	int i = 0;
@@ -538,6 +523,21 @@ static u32 get_skb_mark_by_weight(void)
 	}
 
 	return oplus_sla_info[MAIN_WLAN].mark;
+}
+
+static u32 get_skb_mark_by_dl_weight(void)
+{
+	u32 sla_random = prandom_u32() & 0x7FFFFFFF;
+	int w0 = dual_sta_dl_weight[0];
+	int w1 = dual_sta_dl_weight[1];
+
+	if (oplus_sla_info[0].if_up && oplus_sla_info[1].if_up &&
+	    w0 >= 0 && w1 >= 0 && w0 + w1 == 100) {
+		if (sla_random < (u64)0x147AE15U * (u32)w0)
+			return oplus_sla_info[0].mark;
+		return oplus_sla_info[1].mark;
+	}
+	return get_skb_mark_by_weight();
 }
 
 static bool is_need_change_dns_network(int index)

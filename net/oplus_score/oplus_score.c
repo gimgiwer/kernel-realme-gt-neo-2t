@@ -735,7 +735,7 @@ static void oplus_score_downlink_stat(struct sk_buff *skb)
 	link_index = skb->dev->ifindex;
 
 	spin_lock_bh(&downlink_score_lock);
-	if (!is_foreground_uid(get_uid_from_sock(sk))) {
+	if (!is_foreground_uid(__kuid_val(sk->sk_uid))) {
 		spin_unlock_bh(&downlink_score_lock);
 		return;
 	}
@@ -1051,10 +1051,6 @@ static int oplus_score_request_score(struct nlattr *nla)
 	spin_unlock_bh(&uplink_score_lock);
 
 	spin_lock_bh(&downlink_score_lock);
-	if (!is_foreground_uid(get_uid_from_sock(sk))) {
-		spin_unlock_bh(&downlink_score_lock);
-		return;
-	}
 	i = downlink_get_array_index_by_link_index(link_index);
 	if (i < 0) {
 		/* printk("[oplus_score]:downlink get index falure!\n");*/

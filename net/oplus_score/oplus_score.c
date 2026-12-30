@@ -735,6 +735,10 @@ static void oplus_score_downlink_stat(struct sk_buff *skb)
 	link_index = skb->dev->ifindex;
 
 	spin_lock_bh(&downlink_score_lock);
+	if (!is_foreground_uid(get_uid_from_sock(sk))) {
+		spin_unlock_bh(&downlink_score_lock);
+		return;
+	}
 	i = downlink_get_array_index_by_link_index(link_index);
 	if (i < 0) {
 		if (oplus_score_debug) {
@@ -992,13 +996,21 @@ static void oplus_score_set_foreground_uid(struct nlattr *nla)
 		return;
 	}
 
+	spin_lock_bh(&downlink_score_lock);
 	memset(oplus_score_foreground_uid, 0, sizeof(oplus_score_foreground_uid));
 	for (i = 0; i < num; i++) {
 		oplus_score_foreground_uid[i] = data[i + 1];
 		printk("[oplus_score]: add uid, num = %d, index = %d, uid=%u\n", num, i, data[i + 1]);
 	}
+	for (i = 0; i < MAX_LINK_NUM; i++) {
+		downlink_score_info[i].downlink_retrans_packets = 0;
+		downlink_score_info[i].downlink_packets = 0;
+		downlink_score_info[i].downlink_bytes = 0;
+		/*downlink_score_info[i].downlink_score = MAX_LINK_SCORE;*/
+	}
+	spin_unlock_bh(&downlink_score_lock);
 
-	/* forground uid change, so reset score static */
+	/* foreground uid change, so reset uplink score statistics */
 	spin_lock_bh(&uplink_score_lock);
 	for (i = 0; i < MAX_LINK_NUM; i++) {
 		uplink_score_info[i].uplink_retrans_packets = 0;
@@ -1010,15 +1022,6 @@ static void oplus_score_set_foreground_uid(struct nlattr *nla)
 		}
 	}
 	spin_unlock_bh(&uplink_score_lock);
-
-	spin_lock_bh(&downlink_score_lock);
-	for (i = 0; i < MAX_LINK_NUM; i++) {
-		downlink_score_info[i].downlink_retrans_packets = 0;
-		downlink_score_info[i].downlink_packets = 0;
-		downlink_score_info[i].downlink_bytes = 0;
-		/*downlink_score_info[i].downlink_score = MAX_LINK_SCORE;*/
-	}
-	spin_unlock_bh(&downlink_score_lock);
 
 	return;
 }
@@ -1048,6 +1051,10 @@ static int oplus_score_request_score(struct nlattr *nla)
 	spin_unlock_bh(&uplink_score_lock);
 
 	spin_lock_bh(&downlink_score_lock);
+	if (!is_foreground_uid(get_uid_from_sock(sk))) {
+		spin_unlock_bh(&downlink_score_lock);
+		return;
+	}
 	i = downlink_get_array_index_by_link_index(link_index);
 	if (i < 0) {
 		/* printk("[oplus_score]:downlink get index falure!\n");*/

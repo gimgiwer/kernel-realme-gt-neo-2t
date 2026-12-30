@@ -78,7 +78,7 @@ void fbt_set_per_task_min_cap(int pid, unsigned int base_blc)
 		return;
 
 	base_blc_1024 = (base_blc << 10) / 100U;
-	base_blc_1024 = clamp(base_blc_1024, 1U, 1024U);
+	base_blc_1024 = min(base_blc_1024, 1024U);
 
 #ifdef CONFIG_UCLAMP_TASK
 	ret = set_task_util_min(pid, base_blc_1024);

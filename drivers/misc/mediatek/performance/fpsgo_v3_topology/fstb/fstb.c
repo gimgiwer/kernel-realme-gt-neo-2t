@@ -2014,7 +2014,7 @@ static void fstb_fps_stats(struct work_struct *work)
 			iter->render_idle_cnt++;
 			if (iter->render_idle_cnt < FSTB_IDLE_DBNC) {
 
-				target_fps = calculate_fps_limit(iter, target_fps);
+				target_fps = calculate_fps_limit(iter, iter->target_fps);
 
 				if (target_fps != iter->target_fps)
 					fstb_change_tfps(iter, target_fps, 0);

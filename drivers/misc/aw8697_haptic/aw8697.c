@@ -6129,7 +6129,8 @@ int aw8697_convert_level_to_vmax(struct aw8697 *aw8697, int val)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(vmax_map); i++) {
-		if (val == vmax_map[i].level) {
+		/* Use <= so intermediate strengths (e.g. 941) don't fall through to max 2400 mV. */
+		if (val <= vmax_map[i].level) {
 			aw8697->vmax = vmax_map[i].vmax;
 			aw8697->gain = vmax_map[i].gain;
 			break;

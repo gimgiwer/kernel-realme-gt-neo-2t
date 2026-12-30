@@ -83,7 +83,7 @@ static void set_cfp_ppm(struct ppm_limit_data *desired_freq, int headroom_opp)
 	for_each_perfmgr_clusters(clu_idx) {
 		cfp_freq[clu_idx].min = desired_freq[clu_idx].min;
 
-		if (headroom_opp > 0) {
+		if (headroom_opp > 0 && desired_freq[clu_idx].max != -1) {
 			cfp_ceiling_opp =
 				MAX(cfp_get_idx_by_freq(clu_idx,
 					desired_freq[clu_idx].max)

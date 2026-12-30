@@ -4249,7 +4249,7 @@ int fbt_switch_ceiling(int enable)
 	}
 
 	last_enable = suppress_ceiling;
-	suppress_ceiling = enable;
+	suppress_ceiling = IS_ENABLED(CONFIG_MACH_MT6893) ? 0 : enable;
 
 	if (last_enable && !suppress_ceiling)
 		fbt_free_bhr();
@@ -5190,7 +5190,7 @@ int __init fbt_cpu_init(void)
 	vsync_period = GED_VSYNC_MISS_QUANTUM_NS;
 
 	fbt_idleprefer_enable = 1;
-	suppress_ceiling = 1;
+	suppress_ceiling = !IS_ENABLED(CONFIG_MACH_MT6893);
 	down_throttle_ns = -1;
 	fbt_down_throttle_enable = 1;
 	sync_flag = -1;

@@ -1227,8 +1227,8 @@ int __sched_deisolate_cpu_unlocked(int cpu)
 
 	if (cpu_online(cpu)) {
 		/* Kick CPU to immediately do load balancing */
-		if ((atomic_fetch_or(NOHZ_BALANCE_KICK, nohz_flags(cpu)) &
-			NOHZ_BALANCE_KICK) != NOHZ_BALANCE_KICK)
+		if ((atomic_fetch_or(NOHZ_KICK_MASK, nohz_flags(cpu)) &
+			NOHZ_KICK_MASK) != NOHZ_KICK_MASK)
 			smp_send_reschedule(cpu);
 	}
 

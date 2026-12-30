@@ -147,6 +147,8 @@ void rt_regmap_cache_sync(struct rt_regmap_device *rd)
 	const rt_register_map_t rm = NULL;
 
 	down(&rd->semaphore);
+	if (!rd->rops)
+		goto err_cache_sync;
 	for (i = 0; i < rd->props.register_num; i++) {
 		if (!rd->cache_dirty[i])
 			continue;
@@ -444,6 +446,8 @@ static int rt_asyn_cache_block_write(struct rt_regmap_device *rd, u32 reg,
 {
 	int ret = 0;
 
+	if (!rd->rops)
+		return -ENODEV;
 	ret = _rt_cache_block_write(rd, reg, bytes, src, true);
 	if (ret >= 0)
 		mod_delayed_work(system_wq, &rd->rt_work, msecs_to_jiffies(1));
@@ -1488,6 +1492,14 @@ static int rt_regmap_check(struct rt_regmap_device *rd)
 	return 0;
 }
 
+static void rt_regmap_dev_release(struct device *dev)
+{
+	struct rt_regmap_device *rd =
+		container_of(dev, struct rt_regmap_device, dev);
+
+	kfree(rd);
+}
+
 struct rt_regmap_device *rt_regmap_device_register_ex
 			(struct rt_regmap_properties *props,
 			 struct rt_regmap_fops *rops,
@@ -1515,6 +1527,7 @@ struct rt_regmap_device *rt_regmap_device_register_ex
 	memcpy(&rd->props, props, sizeof(rd->props));
 	rd->rops = rops;
 	rd->dev.parent = parent;
+	rd->dev.release = rt_regmap_dev_release;
 	dev_set_drvdata(&rd->dev, drvdata);
 	rd->client = client;
 	sema_init(&rd->semaphore, 1);
@@ -1533,7 +1546,8 @@ struct rt_regmap_device *rt_regmap_device_register_ex
 	ret = device_register(&rd->dev);
 	if (ret) {
 		pr_notice("%s device register fail(%d)\n", __func__, ret);
-		goto out;
+		put_device(&rd->dev);
+		return NULL;
 	}
 
 	rd->err_msg = devm_kzalloc(&rd->dev, ERR_MSG_SIZE, GFP_KERNEL);
@@ -1584,7 +1598,9 @@ err_debug:
 #endif /* CONFIG_DEBUG_FS */
 err_cacheinit:
 err_msgalloc:
+	cancel_delayed_work_sync(&rd->rt_work);
 	device_unregister(&rd->dev);
+	return NULL;
 out:
 	kfree(rd);
 	return NULL;
@@ -1596,14 +1612,14 @@ void rt_regmap_device_unregister(struct rt_regmap_device *rd)
 {
 	if (!rd)
 		return;
-	down(&rd->semaphore);
-	rd->rops = NULL;
-	up(&rd->semaphore);
 #ifdef CONFIG_DEBUG_FS
 	debugfs_remove_recursive(rd->rt_den);
 #endif /* CONFIG_DEBUG_FS */
+	down(&rd->semaphore);
+	rd->rops = NULL;
+	up(&rd->semaphore);
+	cancel_delayed_work_sync(&rd->rt_work);
 	device_unregister(&rd->dev);
-	kfree(rd);
 }
 EXPORT_SYMBOL(rt_regmap_device_unregister);
 

@@ -16,7 +16,8 @@ static void notify_touch_up_timeout(struct work_struct *work);
 static DECLARE_WORK(mt_touch_timeout_work, (void *) notify_touch_up_timeout);
 
 static struct workqueue_struct *wq;
-static struct mutex notify_lock;
+static DEFINE_MUTEX(notify_lock);
+static bool touch_ready;
 static struct hrtimer hrt1;
 
 static int usrtch_dbg;
@@ -31,6 +32,7 @@ static int deboost_when_render;
 static int usrtch_debug;
 static int touch_event;/*touch down:1 */
 static ktime_t last_touch_time;
+static bool last_touch_time_valid;
 
 void switch_usrtch(int enable)
 {
@@ -49,9 +51,11 @@ void switch_init_opp(int boost_opp)
 	int i;
 
 	touch_boost_opp = boost_opp;
-	for (i = 0; i < perfmgr_clusters; i++)
-		target_freq[i].min =
-			mt_cpufreq_get_freq_by_idx(i, touch_boost_opp);
+	for (i = 0; i < perfmgr_clusters; i++) {
+		if (cluster_opp[i] == -1)
+			target_freq[i].min =
+				mt_cpufreq_get_freq_by_idx(i, touch_boost_opp);
+	}
 }
 
 void switch_cluster_opp(int id, int boost_opp)
@@ -116,7 +120,7 @@ static enum hrtimer_restart mt_touch_timeout(struct hrtimer *timer)
 }
 
 /*--------------------FRAME HINT OP------------------------*/
-int notify_touch(int action)
+static int notify_touch_locked(int action)
 {
 	int ret = 0;
 	int isact = 0;
@@ -127,8 +131,6 @@ int notify_touch(int action)
 
 	if (action != 3) {
 		now = ktime_get();
-		delta = ktime_sub(now, last_touch_time);
-		last_touch_time = now;
 
 		/* lock is mandatory*/
 		WARN_ON(!mutex_is_locked(&notify_lock));
@@ -136,14 +138,20 @@ int notify_touch(int action)
 
 		perfmgr_trace_count(isact, "isact");
 
-		if ((isact && ktime_to_ms(delta) < time_to_last_touch) ||
-				usrtch_dbg)
+		if (last_touch_time_valid) {
+			delta = ktime_sub(now, last_touch_time);
+			if (isact && ktime_to_ms(delta) < time_to_last_touch)
+				return ret;
+		}
+		if (usrtch_dbg)
 			return ret;
 	}
 
 	/*action 1: touch down 2: touch up*/
 	/* -> 3: fpsgo active*/
 	if (action == 1) {
+		last_touch_time = now;
+		last_touch_time_valid = true;
 		disable_touch_boost_timer();
 		enable_touch_boost_timer();
 
@@ -171,9 +179,23 @@ int notify_touch(int action)
 }
 
 
+int notify_touch(int action)
+{
+	int ret;
+
+	mutex_lock(&notify_lock);
+	ret = touch_ready ? notify_touch_locked(action) : -ENODEV;
+	mutex_unlock(&notify_lock);
+	return ret;
+}
+
 static void notify_touch_up_timeout(struct work_struct *work)
 {
 	mutex_lock(&notify_lock);
+	if (touch_event != 1 || hrtimer_is_queued(&hrt1)) {
+		mutex_unlock(&notify_lock);
+		return;
+	}
 
 	update_eas_uclamp_min(EAS_UCLAMP_KIR_TOUCH, CGROUP_TA, 0);
 	update_userlimit_cpu_freq(CPU_KIR_TOUCH, perfmgr_clusters, reset_freq);
@@ -205,9 +227,13 @@ static ssize_t device_write(struct file *filp, const char *ubuf,
 	if (sscanf(buf, "%31s %d %d", cmd, &arg1, &arg2) < 2)
 		return -EFAULT;
 
-	if (strncmp(cmd, "enable", 6) == 0)
+	if (strncmp(cmd, "enable", 6) == 0) {
 		switch_usrtch(arg1);
-	else if (strncmp(cmd, "eas_boost", 4) == 0)
+		return cnt;
+	}
+
+	mutex_lock(&notify_lock);
+	if (strncmp(cmd, "eas_boost", 4) == 0)
 		switch_eas_boost(arg1);
 	else if (strncmp(cmd, "touch_opp", 9) == 0) {
 		if (arg1 >= 0 && arg1 <= 15)
@@ -227,6 +253,7 @@ static ssize_t device_write(struct file *filp, const char *ubuf,
 		if (arg1 >= 0)
 			switch_deboost_when_render(arg1);
 	}
+	mutex_unlock(&notify_lock);
 	return cnt;
 }
 
@@ -234,6 +261,7 @@ static int device_show(struct seq_file *m, void *v)
 {
 	int i;
 
+	mutex_lock(&notify_lock);
 	seq_puts(m, "-----------------------------------------------------\n");
 	seq_printf(m, "enable:\t%d\n", !usrtch_dbg);
 	seq_printf(m, "eas_boost:\t%d\n", touch_boost_value);
@@ -249,6 +277,7 @@ static int device_show(struct seq_file *m, void *v)
 	seq_printf(m, "deboost_when_render:\t%d\n", deboost_when_render);
 	seq_printf(m, "touch_event:\t%d\n", touch_event);
 	seq_puts(m, "-----------------------------------------------------\n");
+	mutex_unlock(&notify_lock);
 	return 0;
 }
 
@@ -260,8 +289,6 @@ static int device_open(struct inode *inode, struct file *file)
 long usrtch_ioctl(unsigned int cmd, unsigned long arg)
 {
 	ssize_t ret = 0;
-
-	mutex_lock(&notify_lock);
 
 	switch (cmd) {
 		/*receive touch info*/
@@ -276,7 +303,6 @@ long usrtch_ioctl(unsigned int cmd, unsigned long arg)
 	}
 
 ret_ioctl:
-	mutex_unlock(&notify_lock);
 	return ret >= 0 ? ret : 0;
 }
 
@@ -335,12 +361,13 @@ int init_utch(struct proc_dir_entry *parent)
 {
 	struct proc_dir_entry *usrtch, *usrdebug, *usrtch_root;
 	int i;
-	int ret_val = 0;
 
 	pr_debug("Start to init usrtch  driver\n");
 
 	/*create usr touch root procfs*/
 	usrtch_root = proc_mkdir("user", parent);
+	if (!usrtch_root)
+		return -ENOMEM;
 
 	touch_boost_value = TOUCH_BOOST_EAS;
 
@@ -349,7 +376,8 @@ int init_utch(struct proc_dir_entry *parent)
 	touch_boost_duration = TOUCH_TIMEOUT_NSEC;
 	active_time = TOUCH_FSTB_ACTIVE_US;
 	time_to_last_touch = TOUCH_TIME_TO_LAST_TOUCH_MS;
-	last_touch_time = ktime_get();
+	last_touch_time = 0;
+	last_touch_time_valid = false;
 
 	target_freq = kcalloc(perfmgr_clusters,
 			sizeof(struct cpu_ctrl_data), GFP_KERNEL);
@@ -357,6 +385,8 @@ int init_utch(struct proc_dir_entry *parent)
 			sizeof(struct cpu_ctrl_data), GFP_KERNEL);
 	cluster_opp = kcalloc(perfmgr_clusters,
 			sizeof(int), GFP_KERNEL);
+	if (!target_freq || !reset_freq || !cluster_opp)
+		goto free_arrays;
 
 	for (i = 0; i < perfmgr_clusters; i++) {
 		target_freq[i].min =
@@ -364,32 +394,36 @@ int init_utch(struct proc_dir_entry *parent)
 		target_freq[i].max = reset_freq[i].min = reset_freq[i].max = -1;
 		cluster_opp[i] = -1; /* depend on touch_boost_opp */
 	}
-	mutex_init(&notify_lock);
 
 	wq = create_singlethread_workqueue("mt_usrtch__work");
 	if (!wq) {
 		pr_debug("work create fail\n");
-		return -ENOMEM;
+		goto free_arrays;
 	}
 
 	hrtimer_init(&hrt1, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrt1.function = &mt_touch_timeout;
 
 	usrtch = proc_create("usrtch", 0664, usrtch_root, &Fops);
-	if (!usrtch) {
-		ret_val = -ENOMEM;
+	if (!usrtch)
 		goto out_chrdev;
-	}
 	usrdebug = proc_create("usrdebug", 0664, usrtch_root, &fop);
-	if (!usrdebug) {
-		ret_val = -ENOMEM;
-		goto out_chrdev;
-	}
+	if (!usrdebug)
+		pr_debug("usrdebug unavailable\n");
+	mutex_lock(&notify_lock);
+	touch_ready = true;
+	mutex_unlock(&notify_lock);
 	pr_debug("init usrtch  driver done\n");
 
 	return 0;
 
 out_chrdev:
 	destroy_workqueue(wq);
-	return ret_val;
+	wq = NULL;
+free_arrays:
+	kfree(cluster_opp);
+	kfree(reset_freq);
+	kfree(target_freq);
+	proc_remove(usrtch_root);
+	return -ENOMEM;
 }

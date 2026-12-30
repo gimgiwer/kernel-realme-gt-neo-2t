@@ -804,7 +804,6 @@ int eas_ctrl_init(struct proc_dir_entry *parent)
 		PROC_ENTRY(debug_bg_boost),
 		PROC_ENTRY(current_ta_boost),
 		PROC_ENTRY(debug_ta_boost),
-		PROC_ENTRY(boot_boost),
 #endif
 	};
 

@@ -128,12 +128,11 @@ struct oplus_binder_ux_request {
 
 static struct proc_dir_entry *oplus_binder_proc_dir;
 
-static bool binder_ux_access_allowed(struct task_struct *task)
+static bool binder_ux_access_allowed(void)
 {
 	const kuid_t uid = current_euid();
 
-	return same_thread_group(task, current) ||
-		capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
+	return capable(CAP_SYS_NICE) || uid_eq(uid, GLOBAL_ROOT_UID) ||
 		uid_eq(uid, KUIDT_INIT(OPLUS_BINDER_UX_SYSTEM_UID));
 }
 
@@ -155,6 +154,8 @@ static int binder_ux_apply(int tid, int flag)
 	ret = binder_ux_validate(tid, flag);
 	if (ret)
 		return ret;
+	if (!binder_ux_access_allowed())
+		return -EPERM;
 
 	if (tid == -1 || tid == 0) {
 		task = current;
@@ -167,11 +168,6 @@ static int binder_ux_apply(int tid, int flag)
 		rcu_read_unlock();
 		if (!task)
 			return -ESRCH;
-	}
-
-	if (!binder_ux_access_allowed(task)) {
-		put_task_struct(task);
-		return -EPERM;
 	}
 
 	/* 0 clears, 1 marks light UX, and 2 marks heavy UX. */
@@ -232,14 +228,14 @@ static int binder_ux_proc_init(void)
 	oplus_binder_proc_dir = proc_mkdir("oplus_binder", NULL);
 	if (!oplus_binder_proc_dir)
 		return -ENOMEM;
-	entry = proc_create("ux_flag", 0666, oplus_binder_proc_dir,
+	entry = proc_create("ux_flag", 0660, oplus_binder_proc_dir,
 			    &binder_ux_flag_fops);
 	if (!entry) {
 		remove_proc_entry("oplus_binder", NULL);
 		oplus_binder_proc_dir = NULL;
 		return -ENOMEM;
 	}
-	/* SELinux oplus_binder_proc policy gates domains; binder_ux_access_allowed() guards targets. */
+	/* Restrict ux_flag to root:system because untrusted_app_all has SELinux write on oplus_binder_proc. */
 	proc_set_user(entry, GLOBAL_ROOT_UID,
 		      KGIDT_INIT(OPLUS_BINDER_UX_SYSTEM_GID));
 	return 0;

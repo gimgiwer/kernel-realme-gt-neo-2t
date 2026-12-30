@@ -9,7 +9,7 @@ MAX_TID = 4194304  # PID_MAX_LIMIT on 64-bit Linux
 
 
 def encode_write(tid: int, flag: int) -> bytes:
-    if not 1 <= tid <= MAX_TID:
+    if not -1 <= tid <= MAX_TID:
         raise OSError(errno.ESRCH, "invalid tid")
     if not 0 <= flag < 3:
         raise OSError(errno.EINVAL, "invalid flag")
@@ -17,7 +17,7 @@ def encode_write(tid: int, flag: int) -> bytes:
 
 
 def encode_ioctl(tid: int, flag: int) -> bytes:
-    if not 1 <= tid <= MAX_TID:
+    if not -1 <= tid <= MAX_TID:
         raise OSError(errno.ESRCH, "invalid tid")
     if not 0 <= flag < 3:
         raise OSError(errno.EINVAL, "invalid flag")
@@ -26,11 +26,14 @@ def encode_ioctl(tid: int, flag: int) -> bytes:
 
 def test_write_format() -> None:
     assert encode_write(42, 2) == b"p 42 2"
+    assert encode_write(-1, 2) == b"p -1 2"
+    assert encode_write(0, 1) == b"p 0 1"
 
 
 def test_ioctl_layout() -> None:
     assert IOCTL == 0x407A6900
     assert encode_ioctl(42, 1) == b"*\x00\x00\x00\x01\x00\x00\x00"
+    assert encode_ioctl(-1, 1) == struct.pack("<ii", -1, 1)
 
 
 def test_accepts_tids_above_legacy_limit() -> None:
@@ -40,7 +43,7 @@ def test_accepts_tids_above_legacy_limit() -> None:
 
 
 def test_rejects_invalid_values() -> None:
-    for tid in (0, MAX_TID + 1):
+    for tid in (-2, MAX_TID + 1):
         try:
             encode_write(tid, 0)
         except OSError as exc:

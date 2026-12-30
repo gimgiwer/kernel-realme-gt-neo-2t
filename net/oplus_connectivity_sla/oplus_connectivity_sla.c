@@ -491,9 +491,26 @@ static int sla_skb_reroute(struct sk_buff *skb, struct nf_conn *ct,
 }
 
 
+static bool get_skb_app_uid(struct sk_buff *skb, kuid_t *app_uid)
+{
+	struct sock *sk = skb_to_full_sk(skb);
+	const struct file *filp;
+
+	if (!sk || !sk->sk_socket)
+		return false;
+	filp = sk->sk_socket->file;
+	if (!filp)
+		return false;
+	*app_uid = filp->f_cred->fsuid;
+	return true;
+}
+
 static bool is_dual_wifi_download_app(kuid_t app_uid)
 {
 	int i;
+
+	if (!app_uid.val)
+		return false;
 
 	for (i = 0; i < dual_wifi_download_app_list.count && i < DUAL_STA_APP_NUM; i++) {
 		if (dual_wifi_download_app_list.uid[i] &&
@@ -873,10 +890,18 @@ static int sla_mark_skb(struct sk_buff *skb, const struct nf_hook_state *state)
 		return NF_ACCEPT;
 	}
 
-	if (SLA_MODE_DUAL_WIFI == sla_work_mode &&
-		!is_dual_sta_white_app(ct, skb, &app_uid) &&
-		!is_dual_wifi_download_app(app_uid)) {
-		return NF_ACCEPT;
+	if (SLA_MODE_DUAL_WIFI == sla_work_mode) {
+		bool has_uid = get_skb_app_uid(skb, &app_uid);
+		bool is_white = is_dual_sta_white_app(ct, skb, &app_uid);
+		bool is_dl = false;
+
+		if (!is_white && has_uid) {
+			sla_read_lock();
+			is_dl = is_dual_wifi_download_app(app_uid);
+			sla_read_unlock();
+		}
+		if (!is_white && !is_dl)
+			return NF_ACCEPT;
 	}
 
 	ret = mark_game_app_skb(ct, skb, ctinfo);
@@ -913,6 +938,7 @@ static int sla_mark_skb(struct sk_buff *skb, const struct nf_hook_state *state)
 
 			sla_read_lock();
 			if (SLA_MODE_DUAL_WIFI == sla_work_mode &&
+			    get_skb_app_uid(skb, &app_uid) &&
 			    is_dual_wifi_download_app(app_uid))
 				skb->mark = get_skb_mark_by_dl_weight();
 			else

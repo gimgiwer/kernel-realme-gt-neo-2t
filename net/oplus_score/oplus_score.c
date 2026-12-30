@@ -590,8 +590,11 @@ static inline int downlink_get_array_index_by_link_index(int link_index)
 static inline int is_foreground_uid(int uid)
 {
 	int i;
+
+	if (uid == 0)
+		return OPLUS_FALSE;
 	for (i = 0; i < FOREGROUND_UID_MAX_NUM; i++) {
-		if (uid == oplus_score_foreground_uid[i]) {
+		if (uid == READ_ONCE(oplus_score_foreground_uid[i])) {
 			return OPLUS_TRUE;
 		}
 	}
@@ -989,17 +992,21 @@ static void oplus_score_set_foreground_uid(struct nlattr *nla)
 	u32 *data;
 	int i, num;
 
+	if (nla->nla_len < NLA_HDRLEN + sizeof(u32))
+		return;
 	data = (u32 *)NLA_DATA(nla);
 	num = data[0];
 	if (num <= 0 || num > FOREGROUND_UID_MAX_NUM) {
 		printk("[oplus_score]: foreground uid num out of range, num = %d", num);
 		return;
 	}
+	if (nla->nla_len < NLA_HDRLEN + (1 + num) * sizeof(u32))
+		return;
 
 	spin_lock_bh(&downlink_score_lock);
 	memset(oplus_score_foreground_uid, 0, sizeof(oplus_score_foreground_uid));
 	for (i = 0; i < num; i++) {
-		oplus_score_foreground_uid[i] = data[i + 1];
+		WRITE_ONCE(oplus_score_foreground_uid[i], data[i + 1]);
 		printk("[oplus_score]: add uid, num = %d, index = %d, uid=%u\n", num, i, data[i + 1]);
 	}
 	for (i = 0; i < MAX_LINK_NUM; i++) {
@@ -1281,10 +1288,13 @@ static int oplus_score_add_uid(struct nlattr *nla)
 	if (uid == 0)
 		return 0;
 
+	spin_lock_bh(&downlink_score_lock);
 	for (i = 0; i < FOREGROUND_UID_MAX_NUM; i++) {
 		u32 cur = READ_ONCE(oplus_score_foreground_uid[i]);
-		if (cur == uid)
+		if (cur == uid) {
+			spin_unlock_bh(&downlink_score_lock);
 			return 0;
+		}
 		if (cur == 0 && free_slot < 0)
 			free_slot = i;
 	}
@@ -1293,6 +1303,7 @@ static int oplus_score_add_uid(struct nlattr *nla)
 		if (oplus_score_debug)
 			printk("[oplus_score]: add_uid slot=%d uid=%u\n", free_slot, uid);
 	}
+	spin_unlock_bh(&downlink_score_lock);
 	return 0;
 }
 
@@ -1307,6 +1318,7 @@ static int oplus_score_del_uid(struct nlattr *nla)
 	if (uid == 0)
 		return 0;
 
+	spin_lock_bh(&downlink_score_lock);
 	for (i = 0; i < FOREGROUND_UID_MAX_NUM; i++) {
 		if (READ_ONCE(oplus_score_foreground_uid[i]) == uid) {
 			WRITE_ONCE(oplus_score_foreground_uid[i], 0);
@@ -1314,6 +1326,7 @@ static int oplus_score_del_uid(struct nlattr *nla)
 				printk("[oplus_score]: del_uid slot=%d uid=%u\n", i, uid);
 		}
 	}
+	spin_unlock_bh(&downlink_score_lock);
 	return 0;
 }
 

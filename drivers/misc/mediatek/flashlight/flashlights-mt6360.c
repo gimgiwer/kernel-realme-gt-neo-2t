@@ -984,7 +984,8 @@ static int mt6360_set_smart_torch_locked(bool enable)
 	      BIT(MT6360_CHANNEL_CH1))) {
 		int target = clamp_t(int, mt6360_last_raw_ch1, 0,
 				     mt6360_max_torch_raw());
-		int eff = min(target, mt6360_thermal_cap_raw);
+		int eff = min(target, min(mt6360_thermal_cap_raw,
+					  mt6360_pt_cap_raw));
 
 		if (mt6360_cur_raw != eff) {
 			ret = flashlight_set_torch_brightness(
@@ -1139,7 +1140,9 @@ static void mt6360_thermal_work_fn(struct work_struct *work)
 				}
 			}
 		} else {
-			int eff = min(mt6360_target_raw, mt6360_thermal_cap_raw);
+			int eff = min(mt6360_target_raw,
+				      min(mt6360_thermal_cap_raw,
+					  mt6360_pt_cap_raw));
 
 			/* Re-kick step-down if a previous retry exhausted while still hot. */
 			if (mt6360_cur_raw > eff) {
@@ -1338,8 +1341,11 @@ static int mt6360_operate(int channel, int enable)
 					mt6360_thermal_cap_raw, 0, max_raw);
 
 				if (!smart_torch) {
+					int pt_max_raw = min(max_raw,
+							     mt6360_pt_cap_raw);
 					int target_raw = clamp_t(int,
-						mt6360_last_raw_ch1, 0, max_raw);
+						mt6360_last_raw_ch1, 0,
+						pt_max_raw);
 					int eff = min(target_raw, cap_raw);
 
 					ret = flashlight_set_torch_brightness(
@@ -1678,9 +1684,6 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 			if (pt_cap > 0)
 				max_raw = min_t(int, max_raw, pt_cap - 1);
 			raw = mt6360_map_torch_ui_to_raw(ui_level, max_raw);
-			mutex_lock(&mt6360_mutex);
-			mt6360_pt_cap_raw = max_raw;
-			mutex_unlock(&mt6360_mutex);
 		}
 		duty = min_t(int, raw >> 1, mt6360_max_torch_duty());
 
@@ -1697,6 +1700,10 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 			return -EBUSY;
 		}
 		if (channel == MT6360_CHANNEL_CH1) {
+			int prev_pt_cap = mt6360_pt_cap_raw;
+
+			if (cmd == FLASH_IOC_SET_TORCH_UI)
+				mt6360_pt_cap_raw = max_raw;
 			if (smart_torch && mt6360_torch_active) {
 				u64 elapsed_ns = ktime_get_boot_ns() -
 						 mt6360_enable_ns;
@@ -1716,7 +1723,9 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 				}
 			}
 			ret = mt6360_write_torch_ch1_locked(raw);
-			if (!ret) {
+			if (ret) {
+				mt6360_pt_cap_raw = prev_pt_cap;
+			} else {
 				mt6360_level_ch1 = duty;
 				if (cmd == FLASH_IOC_SET_TORCH_UI)
 					fl_arg->arg = mt6360_torch_active ?

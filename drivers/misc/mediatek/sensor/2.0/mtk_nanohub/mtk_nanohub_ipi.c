@@ -38,6 +38,7 @@ struct ipi_hw_transfer {
 	void *context;
 };
 
+static DECLARE_RWSEM(ipi_lifetime);
 static struct ipi_hw_master hw_master;
 static struct ipi_hw_transfer hw_transfer;
 static DEFINE_SPINLOCK(hw_transfer_lock);
@@ -45,7 +46,7 @@ static DEFINE_SPINLOCK(hw_transfer_lock);
 static int ipi_txrx_bufs(struct ipi_transfer *t)
 {
 	int status = 0, retry = 0;
-	int timeout;
+	int timeout = 0;
 	unsigned long flags;
 	struct ipi_hw_transfer *hw = &hw_transfer;
 
@@ -63,12 +64,12 @@ static int ipi_txrx_bufs(struct ipi_transfer *t)
 			(unsigned char *)hw->tx, hw->tx_len, 0, SCP_A_ID);
 		if (status == SCP_IPI_ERROR) {
 			pr_err("IPI_SENSOR send fail\n");
-			return -1;
+			goto finish;
 		}
 		if (status == SCP_IPI_BUSY) {
 			if (retry++ == 1000) {
 				pr_err("IPI_SENSOR send retry fail\n");
-				return -1;
+				goto finish;
 			}
 			if (retry % 100 == 0)
 				usleep_range(1000, 2000);
@@ -80,9 +81,11 @@ static int ipi_txrx_bufs(struct ipi_transfer *t)
 
 	timeout = wait_for_completion_timeout(&hw->done,
 			msecs_to_jiffies(500));
+finish:
 	spin_lock_irqsave(&hw_transfer_lock, flags);
 	if (!timeout) {
-		pr_err("IPI_SENSOR transfer timeout!");
+		if (status != SCP_IPI_ERROR && status != SCP_IPI_BUSY)
+			pr_err("IPI_SENSOR transfer timeout!");
 		hw->count = -1;
 	}
 	hw->context = NULL;
@@ -156,6 +159,10 @@ static int __ipi_transfer(struct ipi_message *m)
 	m->status = -EINPROGRESS;
 
 	spin_lock_irqsave(&hw_master.lock, flags);
+	if (!hw_master.workqueue) {
+		spin_unlock_irqrestore(&hw_master.lock, flags);
+		return -ENODEV;
+	}
 	list_add_tail(&m->list, &hw_master.head);
 	queue_work(hw_master.workqueue, &hw_master.work);
 	spin_unlock_irqrestore(&hw_master.lock, flags);
@@ -205,7 +212,12 @@ static int ipi_async(struct ipi_message *m)
 
 int mtk_nanohub_ipi_sync(unsigned char *buffer, unsigned int len)
 {
-	return ipi_sync(buffer, len, buffer, len);
+	int ret;
+
+	down_read(&ipi_lifetime);
+	ret = hw_master.workqueue ? ipi_sync(buffer, len, buffer, len) : -ENODEV;
+	up_read(&ipi_lifetime);
+	return ret;
 }
 
 int mtk_nanohub_ipi_async(struct ipi_message *m)
@@ -223,12 +235,28 @@ void mtk_nanohub_ipi_complete(unsigned char *buffer, unsigned int len)
 		goto out;
 	}
 	/* only copy hw->rx_len bytes to hw->rx to avoid memory corruption */
-	memcpy(hw->rx, buffer, hw->rx_len);
+	if (len == hw->rx_len)
+		memcpy(hw->rx, buffer, len);
 	/* hw->count give real len */
 	hw->count = len;
 	complete(hw->context);
 out:
 	spin_unlock(&hw_transfer_lock);
+}
+
+void mtk_nanohub_ipi_exit(void)
+{
+	struct workqueue_struct *wq;
+	unsigned long flags;
+
+	down_write(&ipi_lifetime);
+	spin_lock_irqsave(&hw_master.lock, flags);
+	wq = hw_master.workqueue;
+	hw_master.workqueue = NULL;
+	spin_unlock_irqrestore(&hw_master.lock, flags);
+	up_write(&ipi_lifetime);
+	if (wq)
+		destroy_workqueue(wq);
 }
 
 int mtk_nanohub_ipi_init(void)

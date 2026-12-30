@@ -54,6 +54,19 @@ extern int oplus_display_get_cabc_status(void *buf);
 extern int oplus_display_set_aod_area(void *buf);
 extern int oplus_display_panel_get_id(void *buf);
 
+/* RMX3357 uses global-HBM optical UDFPS with app dimlayer (bit 0; bit 2 disables app dimlayer). */
+#define OPLUS_RMX3357_FP_TYPE (1U << 0)
+
+static int oplus_display_panel_get_fp_type(void *buf)
+{
+	unsigned int *fp_type = buf;
+
+	if (!fp_type)
+		return -EINVAL;
+	*fp_type = OPLUS_RMX3357_FP_TYPE;
+	return 0;
+}
+
 static const struct panel_ioctl_desc panel_ioctls[] = {
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_POWER, oplus_display_panel_set_pwr),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_POWER, oplus_display_panel_get_pwr),
@@ -115,6 +128,7 @@ static const struct panel_ioctl_desc panel_ioctls[] = {
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_DRE_STATUS, oplus_display_get_cabc_status),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_SET_AOD_AREA, oplus_display_set_aod_area),
 	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_OPLUS_MAXBRIGHTNESS, oplus_display_panel_get_max_brightness),
+	PANEL_IOCTL_DEF(PANEL_IOCTL_GET_FP_TYPE, oplus_display_panel_get_fp_type),
 };
 
 static int panel_open(struct inode *inode, struct file *filp)
@@ -156,14 +170,16 @@ long panel_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	int retcode = -EINVAL;
 
 	if ((nr >= PANEL_COMMOND_MAX) || (nr <= PANEL_COMMOND_BASE)) {
-		pr_err("%s invalid cmd\n", __func__);
+		pr_err_ratelimited("%s invalid cmd=0x%08x nr=0x%x pid=%d tgid=%d\n",
+				   __func__, cmd, nr, task_pid_nr(current), task_tgid_nr(current));
 		return retcode;
 	}
 
 	ioctl = &panel_ioctls[nr];
 	func = ioctl->func;
 	if (unlikely(!func)) {
-		pr_err("%s no function\n", __func__);
+		pr_err_ratelimited("%s no function cmd=0x%08x nr=0x%x pid=%d tgid=%d\n",
+				   __func__, cmd, nr, task_pid_nr(current), task_tgid_nr(current));
 		retcode = -EINVAL;
 		return retcode;
 	}

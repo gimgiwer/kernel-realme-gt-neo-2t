@@ -129,6 +129,7 @@ static DEFINE_SPINLOCK(config_data_lock);
 static uint8_t scp_system_ready;
 static uint8_t scp_chre_ready;
 static struct mtk_nanohub_device *mtk_nanohub_dev;
+static struct task_struct *push_task, *reset_task;
 
 static int mtk_nanohub_send_timestamp_to_hub(void);
 static int mtk_nanohub_server_dispatch_data(uint32_t *currWp);
@@ -311,7 +312,7 @@ static int mtk_nanohub_read_wp_queue(void)
 {
 	uint32_t currWp = 0;
 
-	while (mtk_nanohub_fetch_next_wp(&currWp)) {
+	while (!kthread_should_stop() && mtk_nanohub_fetch_next_wp(&currWp)) {
 		if (mtk_nanohub_server_dispatch_data(&currWp))
 			return -EFAULT;
 	}
@@ -340,7 +341,9 @@ static int mtk_nanohub_direct_push_work(void *data)
 
 	for (;;) {
 		ret = wait_event_interruptible(chre_kthread_wait,
-			READ_ONCE(chre_kthread_wait_condition));
+			kthread_should_stop() || READ_ONCE(chre_kthread_wait_condition));
+		if (kthread_should_stop())
+			break;
 		if (ret)
 			continue;
 		WRITE_ONCE(chre_kthread_wait_condition, false);
@@ -447,7 +450,7 @@ mtk_nanohub_find_cmd(uint32_t packetReason)
 	return NULL;
 }
 
-static void mtk_nanohub_ipi_handler(int id,
+static void mtk_nanohub_handle_ipi(int id,
 		void *data, unsigned int len)
 {
 	union SCP_SENSOR_HUB_DATA *rsp = (union SCP_SENSOR_HUB_DATA *)data;
@@ -464,11 +467,22 @@ static void mtk_nanohub_ipi_handler(int id,
 	if (cmd != NULL)
 		cmd->handler(rsp, len);
 	else {
-		pr_err("IPI_SENSOR cannot find cmd!\n");
 #ifdef OPLUS_FEATURE_SENSOR
 		SCP_sensorHub_set_oplus_cmd(rsp,len);
+#else
+		pr_err_ratelimited("IPI_SENSOR cannot find cmd!\n");
 #endif
 	}
+}
+
+static bool ipi_live;
+
+static void mtk_nanohub_ipi_handler(int id, void *data, unsigned int len)
+{
+	rcu_read_lock();
+	if (READ_ONCE(ipi_live))
+		mtk_nanohub_handle_ipi(id, data, len);
+	rcu_read_unlock();
 }
 
 static void mtk_nanohub_get_sensor_info(void)
@@ -856,7 +870,7 @@ static int mtk_nanohub_report_data(struct data_unit_t *data_t)
 		}
 		if (err < 0)
 			usleep_range(2000, 4000);
-	} while (err < 0);
+	} while (err < 0 && !kthread_should_stop());
 
 	return err;
 }
@@ -2063,8 +2077,9 @@ void mtk_nanohub_power_up_loop(void *data)
 	unsigned long flags = 0;
 
 	ret = wait_event_interruptible(power_reset_wait,
-		READ_ONCE(scp_system_ready) && READ_ONCE(scp_chre_ready));
-	if (ret)
+		kthread_should_stop() ||
+		(READ_ONCE(scp_system_ready) && READ_ONCE(scp_chre_ready)));
+	if (ret || kthread_should_stop())
 		return;
 	pr_info("SCP power up\n");
 	spin_lock_irqsave(&scp_state_lock, flags);
@@ -2113,7 +2128,7 @@ void mtk_nanohub_power_up_loop(void *data)
 
 static int mtk_nanohub_power_up_work(void *data)
 {
-	for (;;)
+	while (!kthread_should_stop())
 		mtk_nanohub_power_up_loop(data);
 	return 0;
 }
@@ -3051,6 +3066,18 @@ static int mtk_nanohub_probe_info(struct platform_device *pdev)
 }
 #endif
 
+static void mtk_nanohub_stop_workers(struct mtk_nanohub_device *device)
+{
+	if (reset_task)
+		kthread_stop(reset_task);
+	if (push_task)
+		kthread_stop(push_task);
+	reset_task = NULL;
+	push_task = NULL;
+	del_timer_sync(&device->sync_time_timer);
+	cancel_work_sync(&device->sync_time_worker);
+}
+
 static int mtk_nanohub_probe(struct platform_device *pdev)
 {
 	int err = 0, index;
@@ -3108,8 +3135,6 @@ static int mtk_nanohub_probe(struct platform_device *pdev)
 	/* init timestamp sync worker */
 	INIT_WORK(&device->sync_time_worker, mtk_nanohub_sync_time_work);
 	timer_setup(&device->sync_time_timer, mtk_nanohub_sync_time_func, 0);
-	mod_timer(&device->sync_time_timer,
-			  jiffies + msecs_to_jiffies(SYNC_TIME_START_CYCLC));
 
 	/* init wakeup source */
 	device->time_sync_wakeup_src = wakeup_source_register(NULL, "synctime");
@@ -3133,11 +3158,13 @@ static int mtk_nanohub_probe(struct platform_device *pdev)
 		goto exit_wakeup_source_unreg_2;
 
 	/* register ipi interrupt handler */
+	WRITE_ONCE(ipi_live, true);
 	err = scp_ipi_registration(IPI_SENSOR, mtk_nanohub_ipi_handler,
 				   "mtk_nanohub");
 	if (err != SCP_IPI_DONE) {
 		pr_err("IPI_SENSOR register fail, err:%d\n", err);
-		goto exit_wakeup_source_unreg_2;
+		WRITE_ONCE(ipi_live, false);
+		goto exit_ipi;
 	}
 
 	/* this call back can get scp power down status */
@@ -3152,6 +3179,7 @@ static int mtk_nanohub_probe(struct platform_device *pdev)
 		pr_err("mtk_nanohub_direct_push_work create fail!\n");
 		goto exit_scp_ipi_reg;
 	}
+	push_task = task;
 	sched_setscheduler(task, SCHED_FIFO, &param);
 
 	/* this call back can get scp power UP status */
@@ -3163,6 +3191,7 @@ static int mtk_nanohub_probe(struct platform_device *pdev)
 		goto exit_scp_ipi_reg;
 	}
 
+	reset_task = task_power_reset;
 	err = mtk_nanohub_create_attr(pdev->dev.driver);
 	if (err < 0) {
 		pr_err("create attribute err,err:%d\n", err);
@@ -3183,7 +3212,13 @@ exit_attr:
 	mtk_nanohub_delete_attr(pdev->dev.driver);
 exit_scp_ipi_reg:
 	scp_A_unregister_notify(&mtk_nanohub_ready_notifier);
+	mtk_nanohub_stop_workers(device);
+	WRITE_ONCE(ipi_live, false);
 	scp_ipi_unregistration(IPI_SENSOR);
+	synchronize_rcu();
+	hf_manager_destroy(device->hf_dev.manager);
+exit_ipi:
+	mtk_nanohub_ipi_exit();
 exit_wakeup_source_unreg_2:
 	wakeup_source_unregister(device->data_notify_wakeup_src);
 exit_wakeup_source_unreg:
@@ -3192,6 +3227,7 @@ exit_kfree_2:
 	vfree(device->wp_queue.ringbuffer);
 exit_device:
 	hf_device_unregister(&device->hf_dev);
+	mtk_nanohub_dev = NULL;
 exit_kfree:
 	kfree(device);
 exit:
@@ -3203,14 +3239,20 @@ static int mtk_nanohub_remove(struct platform_device *pdev)
 {
 	struct mtk_nanohub_device *device = mtk_nanohub_dev;
 
-	del_timer_sync(&device->sync_time_timer);
-	hf_manager_destroy(device->hf_dev.manager);
 	unregister_pm_notifier(&mtk_nanohub_pm_notifier_func);
 	mtk_nanohub_delete_attr(pdev->dev.driver);
 	scp_A_unregister_notify(&mtk_nanohub_ready_notifier);
+	mtk_nanohub_stop_workers(device);
+	WRITE_ONCE(ipi_live, false);
 	scp_ipi_unregistration(IPI_SENSOR);
+	synchronize_rcu();
+	hf_manager_destroy(device->hf_dev.manager);
+	mtk_nanohub_ipi_exit();
+	wakeup_source_unregister(device->data_notify_wakeup_src);
+	wakeup_source_unregister(device->time_sync_wakeup_src);
 	vfree(device->wp_queue.ringbuffer);
 	hf_device_unregister(&device->hf_dev);
+	mtk_nanohub_dev = NULL;
 	kfree(device);
 	return 0;
 }

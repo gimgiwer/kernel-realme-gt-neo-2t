@@ -7846,6 +7846,12 @@ static void mtk_crtc_init_gce_obj(struct drm_device *drm_dev,
 			mtk_crtc->gce_obj.client[i] = NULL;
 			continue;
 		}
+		if (i == CLIENT_SEC_CFG &&
+		    drm_crtc_index(&mtk_crtc->base) != 0 &&
+		    !IS_ERR_OR_NULL(priv->ext_sec_client)) {
+			mtk_crtc->gce_obj.client[i] = priv->ext_sec_client;
+			continue;
+		}
 		mtk_crtc->gce_obj.client[i] =
 			cmdq_mbox_create(dev, index);
 		if (i != CLIENT_SEC_CFG)
@@ -7855,10 +7861,9 @@ static void mtk_crtc_init_gce_obj(struct drm_device *drm_dev,
 			continue;
 
 		/* crtc1 & crtc2 share same secure gce thread */
-		if (priv->ext_sec_client == NULL)
+		if (priv->ext_sec_client == NULL &&
+		    !IS_ERR_OR_NULL(mtk_crtc->gce_obj.client[i]))
 			priv->ext_sec_client = mtk_crtc->gce_obj.client[i];
-		else
-			mtk_crtc->gce_obj.client[i] = priv->ext_sec_client;
 	}
 
 	/* Load CRTC GCE event */

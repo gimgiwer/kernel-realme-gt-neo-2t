@@ -1524,12 +1524,15 @@ static struct kobj_attribute dev_attr_panel_pwr = __ATTR(panel_pwr, S_IRUGO|S_IW
 #ifdef CONFIG_OPLUS_OFP_V2
 static struct kobj_attribute dev_attr_oplus_notify_fppress = __ATTR(oplus_notify_fppress, S_IRUGO|S_IWUSR, NULL, oplus_ofp_notify_fp_press_attr);
 static struct kobj_attribute dev_attr_hbm = __ATTR(hbm, S_IRUGO|S_IWUSR, oplus_ofp_get_hbm_attr, oplus_ofp_set_hbm_attr);
+static struct kobj_attribute dev_attr_dimlayer_hbm = __ATTR(dimlayer_hbm, S_IRUGO|S_IWUSR, oplus_ofp_get_hbm_attr, oplus_ofp_set_hbm_attr);
 static struct kobj_attribute dev_attr_aod_light_mode_set = __ATTR(aod_light_mode_set, S_IRUGO|S_IWUSR, oplus_ofp_get_aod_light_mode_attr,
 				oplus_ofp_set_aod_light_mode_attr);
 static struct kobj_attribute dev_attr_dsi_cmd_log_switch = __ATTR(dsi_cmd_log_switch, S_IRUGO|S_IWUSR, oplus_display_get_dsi_cmd_log_switch,
 				oplus_display_set_dsi_cmd_log_switch);
 #else
 static struct kobj_attribute dev_attr_hbm = __ATTR(hbm, S_IRUGO|S_IWUSR, oplus_display_get_hbm, oplus_display_set_hbm);
+/* FeatureID 22 (displaypanelfeature@1.0-service) writes dimlayer_hbm on UDFPS/AOD. */
+static struct kobj_attribute dev_attr_dimlayer_hbm = __ATTR(dimlayer_hbm, S_IRUGO|S_IWUSR, oplus_display_get_hbm, oplus_display_set_hbm);
 static struct kobj_attribute dev_attr_aod_light_mode_set = __ATTR(aod_light_mode_set, S_IRUGO|S_IWUSR, oplus_get_aod_light_mode, oplus_set_aod_light_mode);
 static struct kobj_attribute dev_attr_oplus_notify_fppress = __ATTR(oplus_notify_fppress, S_IRUGO|S_IWUSR, NULL, fingerprint_notify_trigger);
 #endif
@@ -1555,6 +1558,7 @@ static struct attribute *oplus_display_attrs[] = {
 	&dev_attr_oplus_max_brightness.attr,
 	&dev_attr_max_brightness.attr,
 	&dev_attr_hbm.attr,
+	&dev_attr_dimlayer_hbm.attr,
 	&dev_attr_seed.attr,
 	&dev_attr_osc.attr,
 	&dev_attr_mipi_hopping.attr,

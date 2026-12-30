@@ -135,7 +135,7 @@ struct panel_aod_area_para {
 
 /*oplus ioctl case start*/
 #define PANEL_COMMOND_BASE 0x00
-#define PANEL_COMMOND_MAX  0x5D
+#define PANEL_COMMOND_MAX  0x66
 
 #define PANEL_IOCTL_SET_POWER				  PANEL_IOW(0x01, struct panel_vol_set)
 #define PANEL_IOCTL_GET_POWER				  PANEL_IOWR(0x02, struct panel_vol_get)
@@ -191,6 +191,7 @@ struct panel_aod_area_para {
 #define PANEL_IOCTL_GET_CABC_STATUS			  PANEL_IOWR(0x5A, unsigned int)
 #define PANEL_IOCTL_SET_DRE_STATUS			  PANEL_IOW(0x5B, unsigned int)
 #define PANEL_IOCTL_GET_DRE_STATUS			  PANEL_IOWR(0x5C, unsigned int)
+#define PANEL_IOCTL_GET_FP_TYPE				  PANEL_IOWR(0x65, unsigned int)
 
 /*oplus ioctl case end*/
 

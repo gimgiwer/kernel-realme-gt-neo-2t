@@ -3015,6 +3015,8 @@ static void init_infrared_oc_handler(void (*vibr_oc_func)(void))
 
 static void infrared_oc_handler(void)
 {
+    if (!mtk_nanohub_dev || !READ_ONCE(mtk_nanohub_dev->infrared_power_ctrl))
+        return;
     pr_info("%s: disable vibr for oc intr happened\n", __func__);
     //when oc should disable voltage 3ms at least and enable voltage
     infrared_set_power(0,true);
@@ -3076,9 +3078,17 @@ static void mtk_nanohub_stop_workers(struct mtk_nanohub_device *device)
 	push_task = NULL;
 	del_timer_sync(&device->sync_time_timer);
 	cancel_work_sync(&device->sync_time_worker);
+}
+
+static void mtk_nanohub_stop_infrared(struct mtk_nanohub_device *device)
+{
 #ifdef OPLUS_FEATURE_SENSOR
-	if (device->infrared_power_ctrl)
+	if (READ_ONCE(device->infrared_power_ctrl)) {
+		WRITE_ONCE(device->infrared_power_ctrl, 0);
+		pmic_enable_interrupt(INT_VIBR_OC, 0, "vibr");
+		pmic_register_interrupt_callback(INT_VIBR_OC, NULL);
 		cancel_delayed_work_sync(&device->infrared_power_work);
+	}
 #endif
 }
 
@@ -3231,6 +3241,7 @@ exit_kfree_2:
 	vfree(device->wp_queue.ringbuffer);
 exit_device:
 	hf_device_unregister(&device->hf_dev);
+	mtk_nanohub_stop_infrared(device);
 	mtk_nanohub_dev = NULL;
 exit_kfree:
 	kfree(device);
@@ -3256,6 +3267,7 @@ static int mtk_nanohub_remove(struct platform_device *pdev)
 	wakeup_source_unregister(device->time_sync_wakeup_src);
 	vfree(device->wp_queue.ringbuffer);
 	hf_device_unregister(&device->hf_dev);
+	mtk_nanohub_stop_infrared(device);
 	mtk_nanohub_dev = NULL;
 	kfree(device);
 	return 0;

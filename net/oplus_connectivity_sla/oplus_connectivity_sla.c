@@ -98,6 +98,8 @@ enum {
 	OPLUS_SLA_ENABLED_EVENT                   = 18,
 	OPLUS_SLA_DISABLED_EVENT                  = 19,
 	OPLUS_SLA_GAME_NETWORK_CHANGED_EVENT      = 20,
+	OPLUS_SLA_CMD_SET_DUAL_STA_DOWNLOAD_APP   = 21,
+	OPLUS_SLA_CMD_UPDATE_DUAL_STA_DL_WEIGHT   = 22,
 	__SLA_MSG_MAX,
 };
 
@@ -207,6 +209,7 @@ static int video_app_network = WLAN0_INDEX; //init
 
 static struct oplus_white_app_info white_app_list;
 static struct oplus_dual_sta_info dual_wifi_app_list;
+static struct oplus_dual_sta_info dual_wifi_download_app_list;
 static struct oplus_dual_sta_info video_app_list;
 static struct oplus_sla_game_info game_info[GAME_NUM];
 static int game_mark = 0; //for proc debug
@@ -497,8 +500,8 @@ static u32 get_skb_mark_by_weight(void)
 	  */
 	for (i = 0; i < IFACE_NUM; i++) {
 		if (oplus_sla_info[i].if_up &&
-			oplus_sla_info[i].weight) {
-			if (sla_random < (0x147AE15 * oplus_sla_info[i].weight)) {
+			oplus_sla_info[i].weight > 0) {
+			if (sla_random < (u64)0x147AE15U * (u32)oplus_sla_info[i].weight) {
 				return oplus_sla_info[i].mark;
 			}
 		}
@@ -1231,6 +1234,52 @@ static int oplus_sla_set_dual_wifi_app_uid(struct nlattr *nla)
 	return 0;
 }
 
+static int oplus_sla_set_dual_wifi_download_app_uid(struct nlattr *nla)
+{
+	u32 *info = (u32 *)NLA_DATA(nla);
+	u32 count;
+	int i;
+
+	if (nla->nla_len < NLA_HDRLEN + sizeof(u32))
+		return -EINVAL;
+	count = info[0];
+	if (count >= DUAL_STA_APP_NUM)
+		return -EINVAL;
+	if (nla->nla_len < NLA_HDRLEN + (1 + count) * sizeof(u32))
+		return -EINVAL;
+
+	sla_write_lock();
+	memset(&dual_wifi_download_app_list, 0x0, sizeof(struct oplus_dual_sta_info));
+	dual_wifi_download_app_list.count = count;
+	for (i = 0; i < count; i++) {
+		dual_wifi_download_app_list.uid[i] = info[i + 1];
+		debug("set_dual_wifi_download_app_uid count=%d, uid[%d]=%d\n",
+			count, i, dual_wifi_download_app_list.uid[i]);
+	}
+	sla_write_unlock();
+
+	return 0;
+}
+
+static int oplus_sla_update_dual_sta_download_weight(struct nlattr *nla)
+{
+	int *weight = (int *)NLA_DATA(nla);
+
+	/* OplusDualStaDownloadScene.updateWeight sends [weightMainWifi, weightSecondWifi]. */
+	if (nla->nla_len < NLA_HDRLEN + 2 * sizeof(int))
+		return -EINVAL;
+	if (weight[0] < 0 || weight[1] < 0 ||
+	    weight[0] > 100 || weight[1] > 100 ||
+	    weight[0] + weight[1] != 100)
+		return -EINVAL;
+	sla_write_lock();
+	oplus_sla_info[0].weight = weight[0];
+	oplus_sla_info[1].weight = weight[1];
+	debug("dual_sta_dl_weight: %u:%u\n", oplus_sla_info[0].weight, oplus_sla_info[1].weight);
+	sla_write_unlock();
+	return 0;
+}
+
 static int oplus_sla_set_game_app_uid(struct nlattr *nla)
 {
 	u32 *uidInfo = (u32 *)NLA_DATA(nla);
@@ -1409,9 +1458,16 @@ static int oplus_sla_genl_nlmsg_handle(struct sk_buff *skb,
 	struct genlmsghdr *genlhdr;
 	struct nlattr *nla;
 
+	int msg_len;
+
 	nlhdr = nlmsg_hdr(skb);
 	genlhdr = nlmsg_data(nlhdr);
+	msg_len = genlmsg_len(genlhdr);
+	if (msg_len < NLA_HDRLEN)
+		return -EINVAL;
 	nla = genlmsg_data(genlhdr);
+	if (nla->nla_len < NLA_HDRLEN || nla->nla_len > msg_len)
+		return -EINVAL;
 
 	if (oplus_sla_debug) {
 		debug("oplus_sla_genl_nlmsg_handle, the nla->nla_type = %u, len = %u\n",
@@ -1477,6 +1533,14 @@ static int oplus_sla_genl_nlmsg_handle(struct sk_buff *skb,
 
 	case OPLUS_SLA_CMD_CHANGE_DNS_NETWORK:
 		ret = oplus_sla_change_dns_network(nla);
+		break;
+
+	case OPLUS_SLA_CMD_SET_DUAL_STA_DOWNLOAD_APP:
+		ret = oplus_sla_set_dual_wifi_download_app_uid(nla);
+		break;
+
+	case OPLUS_SLA_CMD_UPDATE_DUAL_STA_DL_WEIGHT:
+		ret = oplus_sla_update_dual_sta_download_weight(nla);
 		break;
 
 	default:

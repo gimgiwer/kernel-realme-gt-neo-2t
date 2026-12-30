@@ -318,6 +318,11 @@ struct internal_trx_st {
 	BT_RX_EVT_HANDLER_CB cb;
 	uint16_t opcode;
 	bool send_to_stack;
+	bool is_dy_pwr;
+	bool active;
+	bool draining;
+	int result;
+	uint32_t seq;
 	uint16_t buf_len;
 	uint8_t buf[256];
 	struct completion comp;
@@ -510,6 +515,11 @@ static inline int osal_strtol(const char *str, unsigned int adecimal, long *res)
 int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal);
 int32_t btmtk_set_power_off(struct hci_dev *hdev, u_int8_t for_precal);
 int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count, BT_RX_EVT_HANDLER_CB cb, bool send_to_stack, bool is_blocking);
+int btmtk_btif_internal_trx_dy_pwr(uint8_t *buf, uint32_t count,
+				   BT_RX_EVT_HANDLER_CB cb,
+				   BT_RX_EVT_HANDLER_CB dy_pwr_cb,
+				   bool send_to_stack,
+				   bool is_blocking);
 int btmtk_inttrx_DynamicAdjustTxPower_cb(uint8_t *buf, int len);
 int btmtk_inttrx_DynamicAdjustTxPower(uint8_t mode, int8_t set_val, BT_RX_EVT_HANDLER_CB cb, bool is_blocking);
 int32_t btmtk_intcmd_wmt_calibration(struct hci_dev *hdev);

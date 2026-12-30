@@ -60,6 +60,7 @@ static struct device *BT_dev;
 
 static uint8_t i_buf[BT_BUFFER_SIZE]; /* Input buffer for read */
 static uint8_t o_buf[BT_BUFFER_SIZE]; /* Output buffer for write */
+static DEFINE_MUTEX(bt_ioc_lock);
 static uint8_t ioc_buf[IOCTL_BT_HOST_INTTRX_SIZE];
 
 extern struct btmtk_dev *g_sbdev;
@@ -412,6 +413,8 @@ int _ioctl_copy_evt_to_buf(uint8_t *buf, int len)
 {
 	BTMTK_INFO("%s", __func__);
 	memset(ioc_buf, 0x00, sizeof(ioc_buf));
+	if (!buf || len < 0 || len > (int)sizeof(ioc_buf) - 1)
+		return -EMSGSIZE;
 	ioc_buf[0] = 0x04; // evt packet type
 	memcpy(ioc_buf + 1, buf, len); // copy evt to ioctl buffer
 	BTMTK_INFO_RAW(ioc_buf, len + 1, "%s: len[%d] RX: ", __func__, len + 1);
@@ -423,6 +426,7 @@ static long BT_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long
 	int32_t retval = 0;
 	BTMTK_INFO("%s: cmd[0x%08x]", __func__, cmd);
 
+	mutex_lock(&bt_ioc_lock);
 	memset(ioc_buf, 0x00, sizeof(ioc_buf));
 	switch (cmd) {
 	case COMBO_IOCTL_BT_HOST_DEBUG:
@@ -433,6 +437,7 @@ static long BT_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long
 			retval = -EFAULT;
 		else {
 			uint32_t* pint32 = (uint32_t*)&ioc_buf[0];
+			ioc_buf[IOCTL_BT_HOST_DEBUG_BUF_SIZE - 1] = 0;
 			BTMTK_INFO("%s: id[%x], value[0x%08x], desc[%s]", __func__, pint32[0], pint32[1], &ioc_buf[8]);
 			bthost_debug_save(pint32[0], pint32[1], (char*)&ioc_buf[8]);
 		}
@@ -444,10 +449,19 @@ static long BT_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long
 		if (copy_from_user(ioc_buf, (uint8_t __user*)arg, IOCTL_BT_HOST_INTTRX_SIZE))
 			retval = -EFAULT;
 		else {
+			if (!((ioc_buf[4] == HCI_CMD_DY_ADJ_PWR_QUERY && ioc_buf[3] == 1) ||
+			      (ioc_buf[4] == HCI_CMD_DY_ADJ_PWR_SET && ioc_buf[3] == 2))) {
+				retval = -EINVAL;
+				break;
+			}
 			BTMTK_INFO_RAW(ioc_buf, ioc_buf[3] + 4, "%s: len[%d] TX: ", __func__, ioc_buf[3] + 4);
 			/* DynamicAdjustTxPower function */
 			if (ioc_buf[0] == 0x01 && ioc_buf[1] == 0x2D && ioc_buf[2] == 0xFC) {
-				if (btmtk_inttrx_DynamicAdjustTxPower(ioc_buf[4], ioc_buf[5], _ioctl_copy_evt_to_buf, TRUE) == 0) {
+				retval = btmtk_inttrx_DynamicAdjustTxPower(ioc_buf[4],
+					ioc_buf[5], _ioctl_copy_evt_to_buf, TRUE);
+				if (retval > 0)
+					retval = -EINVAL;
+				if (!retval) {
 					if (copy_to_user((uint8_t __user*)arg, ioc_buf, IOCTL_BT_HOST_INTTRX_SIZE))
 						retval = -EFAULT;
 				}
@@ -459,6 +473,7 @@ static long BT_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long
 		break;
 	}
 
+	mutex_unlock(&bt_ioc_lock);
 	return retval;
 }
 

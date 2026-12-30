@@ -39,7 +39,7 @@ static struct DOMAIN_INFO_ENTRY* cut_unused_memory(struct DOMAIN_INFO_ENTRY* ent
         }
         kalMemSet(info_entry, 0, sizeof(struct DOMAIN_INFO_ENTRY)*expected_size);
         kalMemCopy(info_entry, entry, sizeof(struct DOMAIN_INFO_ENTRY)*expected_size);
-        kalMemFree(entry, VIR_MEM_TYPE, current_size);
+        kalMemFree(entry, VIR_MEM_TYPE, sizeof(*entry) * current_size);
     }
     return info_entry;
 }
@@ -77,9 +77,8 @@ static int extend_doamin_mem(struct DOMAIN_INFO_ENTRY** entry, int num, int exte
 */
 static int get_country_count(uint8_t *buff, int len) {
     int offset = 0 ,count =1;
-    while(offset <= len) {
-        offset++;
-        if(buff[offset] == FORMAT_SEPARATION)
+    while (offset < len) {
+        if (buff[offset++] == FORMAT_SEPARATION)
             count++;
     }
     DBGLOG(RLM, ERROR, " get_country_count %d \n", count);
@@ -96,6 +95,8 @@ static int get_country_count(uint8_t *buff, int len) {
 */
 static int generate_country_group(struct DOMAIN_INFO_ENTRY* entry, uint8_t *buff, int len) {
     int offset = 0, count = 0;
+    if (buff[1] != ':')
+        return -EINVAL;
     entry->u4CountryNum = get_country_count(buff, len);
     //skip format header.
     buff = buff + FORMAT_COUNTRY_GROUP_SIZE;
@@ -107,28 +108,21 @@ static int generate_country_group(struct DOMAIN_INFO_ENTRY* entry, uint8_t *buff
         entry->u4CountryNum = 0;
         return len;
     }
+    if (len != 3 * entry->u4CountryNum - 1)
+        return -EINVAL;
     entry->pu2CountryGroup = (uint16_t *)kalMemAlloc(sizeof(uint16_t) * entry->u4CountryNum, VIR_MEM_TYPE);
     if(entry->pu2CountryGroup == NULL) {
         DBGLOG(RLM, ERROR, "kalMemAlloc country memory fail: %d\n", sizeof(uint16_t) * entry->u4CountryNum);
         return 0;
     }
-    while(offset < len) {
-        if(buff != NULL && buff[offset] == FORMAT_SEPARATION) {
-            count++;
-            offset++;
-        } else {
-            if (buff != NULL && buff[0] != FORMAT_STRING_END) {
-                entry->pu2CountryGroup[count] = COUNTRY_CODE_CVT(buff[offset], buff[offset+1]);
-            }
-
-            if (DEBUG) {
-                DBGLOG(RLM, INFO, " entry->pu2CountryGroup[%d] CC: %c%c , hex %x\n", count, buff[offset], buff[offset+1], entry->pu2CountryGroup[count]);
-            }
-            //skip to next country code
-            offset += 2;
-        }
+    for (count = 0; count < entry->u4CountryNum; count++, offset += 3) {
+        if (buff[offset] == FORMAT_SEPARATION ||
+            buff[offset + 1] == FORMAT_SEPARATION ||
+            (offset + 2 < len && buff[offset + 2] != FORMAT_SEPARATION))
+            return -EINVAL;
+        entry->pu2CountryGroup[count] = COUNTRY_CODE_CVT(buff[offset], buff[offset + 1]);
     }
-    return offset + 2;
+    return len + FORMAT_COUNTRY_GROUP_SIZE;
 }
 
 int kalReadToFile(const unsigned char* pucPath, unsigned char* pucData, unsigned int u4Size, unsigned int* pu4ReadSize)
@@ -227,17 +221,25 @@ static int generate_channel_cfg(struct DOMAIN_SUBBAND_INFO* info, uint8_t *buff,
     int offset = 0, data_offset = 0;
     uint8_t data[TEMP_BUFFER_SIZE] ={0};
     OPLUS_RLM_INDEX  index = INDEX_UNKNOWN;
+    if (buff[1] != ':')
+        return -EINVAL;
     buff = buff + FORMAT_CHANNEL_CFG_SIZE;
     len = len - FORMAT_CHANNEL_CFG_SIZE;
-    while(buff != NULL && offset < len) {
-        if(buff[offset] != FORMAT_SEPARATION) {
+    while (offset < len || data_offset) {
+        if (offset < len && buff[offset] != FORMAT_SEPARATION) {
+            if (buff[offset] < '0' || buff[offset] > '9')
+                return -EINVAL;
+            if (data_offset >= TEMP_BUFFER_SIZE - 1)
+                return -EINVAL;
             data[data_offset] = buff[offset];
             data_offset++;
         } else {
             index++;
             // add end format
-            if (data_offset < TEMP_BUFFER_SIZE)
-                data[data_offset] = FORMAT_STRING_END;
+            data[data_offset] = FORMAT_STRING_END;
+            if (!data_offset || convertstring(data) > 255 ||
+                (index == INDEX_DFS && (data_offset != 1 || data[0] > '1')))
+                return -EINVAL;
             switch(index) {
                 case INDEX_CLASS:
                     info->ucRegClass = convertstring(&data[0]);
@@ -259,7 +261,7 @@ static int generate_channel_cfg(struct DOMAIN_SUBBAND_INFO* info, uint8_t *buff,
                     info->fgDfs = data[0] == '1' ? (uint8_t)1 : (uint8_t)0;
                     break;
                 default:
-                    return offset;
+                    return -EINVAL;
             }
             kalMemSet(data, 0, sizeof(uint8_t) * TEMP_BUFFER_SIZE);
             // reset buffer offset
@@ -271,7 +273,7 @@ static int generate_channel_cfg(struct DOMAIN_SUBBAND_INFO* info, uint8_t *buff,
         DBGLOG(RLM, ERROR, "ucRegClass %d, ucBand %d, ucChannelSpan %d,ucFirstChannelNum %d, ucNumChannels %d, fgDfs %x", 
                 info->ucRegClass, info->ucBand, info->ucChannelSpan, info->ucFirstChannelNum, info->ucNumChannels, info->fgDfs);
     }
-    return offset;
+    return index == INDEX_DFS ? len : -EINVAL;
 }
 
 /*
@@ -331,9 +333,10 @@ static OPLUS_DOMAIN_INFO_ENTRY* parse_cfg_file(const char *path, unsigned int si
     int doamin_info_size = base_size;
     struct DOMAIN_INFO_ENTRY* domain_info = NULL;
     struct OPLUS_DOMAIN_INFO_ENTRY *oplus_entry = NULL;
-    uint32_t u4ConfigReadLen;
+    uint32_t u4ConfigReadLen = 0;
+    int read_ret = 0;
     int len = 0;
-    pucConfigBuf = (uint8_t *)kalMemAlloc(size, PHY_MEM_TYPE);
+    pucConfigBuf = (uint8_t *)kalMemAlloc(size + 1, PHY_MEM_TYPE);
     if (pucConfigBuf == NULL) {
          DBGLOG(RLM, ERROR, "kalMemAlloc file buffer fail: %d\n", size);
          return NULL;
@@ -341,16 +344,18 @@ static OPLUS_DOMAIN_INFO_ENTRY* parse_cfg_file(const char *path, unsigned int si
     oplus_domain_info = (struct DOMAIN_INFO_ENTRY *)kalMemAlloc(sizeof(struct DOMAIN_INFO_ENTRY)*base_size, VIR_MEM_TYPE);
     if (oplus_domain_info == NULL) {
          DBGLOG(RLM, ERROR, "kalMemAlloc DOMAIN_INFO_ENTRY fail: %d\n", sizeof(struct DOMAIN_INFO_ENTRY)*base_size);
-         kalMemFree(pucConfigBuf, VIR_MEM_TYPE, size);
+         kalMemFree(pucConfigBuf, PHY_MEM_TYPE, size + 1);
          return NULL;
     }
-    if (kalReadToFile(path, pucConfigBuf, size, &u4ConfigReadLen) != 0) {
-        DBGLOG(RLM, ERROR, " failed to read file: %d", u4ConfigReadLen);
-        kalMemFree(pucConfigBuf, VIR_MEM_TYPE, size);
+    read_ret = kalReadToFile(path, pucConfigBuf, size, &u4ConfigReadLen);
+    if (read_ret != 0 || !u4ConfigReadLen || u4ConfigReadLen > size) {
+        DBGLOG(RLM, ERROR, " failed to read file: ret=%d len=%u", read_ret, u4ConfigReadLen);
+        kalMemFree(pucConfigBuf, PHY_MEM_TYPE, size + 1);
         kalMemFree(oplus_domain_info, VIR_MEM_TYPE, sizeof(struct DOMAIN_INFO_ENTRY)*base_size);
         return NULL;
     }
-    domain_info = oplus_domain_info;
+    pucConfigBuf[u4ConfigReadLen] = 0;
+    kalMemZero(oplus_domain_info, sizeof(*oplus_domain_info) * base_size);
     temp = pucConfigBuf;
     while ((oneLine = kalStrSep((char **)(&temp), "\r\n"))) {
         len = kalStrLen(oneLine);
@@ -359,32 +364,36 @@ static OPLUS_DOMAIN_INFO_ENTRY* parse_cfg_file(const char *path, unsigned int si
         }
 
         if(oneLine[0] == FORMAT_COUNTRY_GROUP) {
+            if (len < FORMAT_COUNTRY_GROUP_SIZE)
+                goto fail;
             if(cg_count == doamin_info_size) {
                 doamin_info_size = extend_doamin_mem(&oplus_domain_info, cg_count, extend_size);
             }
-            domain_info = oplus_domain_info + cg_count;
-            generate_country_group(domain_info, oneLine, len);
-            cg_count ++;
+            if (cg_count >= doamin_info_size)
+                goto fail;
+            domain_info = oplus_domain_info + cg_count++;
+            cc_count = 0;
+            if (generate_country_group(domain_info, oneLine, len) < 0 ||
+                (domain_info->u4CountryNum && !domain_info->pu2CountryGroup))
+                goto fail;
         } else if(oneLine[0] == FORMAT_CHANNEL_CFG) {
-            generate_channel_cfg(&domain_info->rSubBand[cc_count%FORMAT_CHANNEL_NUM], oneLine, len);
+            if (!domain_info || cc_count >= FORMAT_CHANNEL_NUM ||
+                len < FORMAT_CHANNEL_CFG_SIZE ||
+                generate_channel_cfg(&domain_info->rSubBand[cc_count], oneLine, len) < 0)
+                goto fail;
             cc_count++;
         } else if(oneLine[0] == FORMAT_FILE_END) {
             break;
         }
-        //fix temp point visit address out of pucConfigBuf array index, Fail Kasan Test
-        oneLine = (char *)temp;
-        if (oneLine[0] == FORMAT_FILE_END) {
-            break;
-        }
     }
-    kalMemFree(pucConfigBuf, PHY_MEM_TYPE, size);
-    pucConfigBuf = NULL;
+    if (!cg_count)
+        goto fail;
     oplus_entry = (struct OPLUS_DOMAIN_INFO_ENTRY *)kalMemAlloc(sizeof(struct OPLUS_DOMAIN_INFO_ENTRY), VIR_MEM_TYPE);
     if (oplus_entry == NULL) {
          DBGLOG(RLM, ERROR, "kalMemAlloc oplus entry fail \n");
-         kalMemFree(oplus_domain_info, VIR_MEM_TYPE, sizeof(struct DOMAIN_INFO_ENTRY)*base_size);
-         return NULL;
+         goto fail;
     }
+    kalMemFree(pucConfigBuf, PHY_MEM_TYPE, size + 1);
     oplus_entry->entry = cg_count == doamin_info_size ?
             oplus_domain_info : cut_unused_memory(oplus_domain_info, cg_count, doamin_info_size);
     oplus_entry->size = cg_count;
@@ -392,6 +401,18 @@ static OPLUS_DOMAIN_INFO_ENTRY* parse_cfg_file(const char *path, unsigned int si
         dump_domain_info(oplus_entry->entry, cg_count);
     }
     return oplus_entry;
+fail:
+    while (cg_count) {
+        domain_info = &oplus_domain_info[--cg_count];
+        if (domain_info->pu2CountryGroup) {
+            kalMemFree(domain_info->pu2CountryGroup, VIR_MEM_TYPE,
+                       sizeof(uint16_t) * domain_info->u4CountryNum);
+        }
+    }
+    kalMemFree(oplus_domain_info, VIR_MEM_TYPE,
+               sizeof(*oplus_domain_info) * doamin_info_size);
+    kalMemFree(pucConfigBuf, PHY_MEM_TYPE, size + 1);
+    return NULL;
 }
 
 struct OPLUS_DOMAIN_INFO_ENTRY* get_active_channel_cfg(void) {

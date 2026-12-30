@@ -415,7 +415,7 @@ static int gps_dl_get_b13_status_addr(struct device *dev)
 	}
 
 	if (of_property_read_u32(node, "b13b14-status-addr", &phy_addr)) {
-		pr_info("gps_dl_get_b13_status_addr: unable to get emi_addr\n");
+		pr_info("gps_dl_get_b13_status_addr: unable to get b13b14-status-addr\n");
 		return -1;
 	}
 

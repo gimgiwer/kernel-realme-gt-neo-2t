@@ -902,25 +902,47 @@ static int32_t _send_wmt_get_cal_data_cmd(
 int btmtk_inttrx_DynamicAdjustTxPower_cb(uint8_t *buf, int len)
 {
 	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	BT_RX_EVT_HANDLER_CB dy_cb = NULL;
+	unsigned long flags;
+
+	if (!buf || len < 6) {
+		BTMTK_ERR("%s: invalid event length [%d]", __func__, len);
+		spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+		cif_dev->dy_pwr.cb = NULL;
+		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+		return -EINVAL;
+	}
 
 	// do nothing if not support
 	if (*(buf + 5) != HCI_EVT_CC_STATUS_SUCCESS) {
 		BTMTK_INFO("%s: status error[0x%02x]!", __func__, *(buf + 5));
-		goto callback;
+		goto deliver_cb;
+	}
+
+	if (len < 7 || buf[6] != cif_dev->internal_trx.buf[4]) {
+		BTMTK_ERR("%s: success event missing mode [%d]", __func__, len);
+		return -EPROTO;
 	}
 
 	if (*(buf + 6) == HCI_CMD_DY_ADJ_PWR_QUERY) {
+		if (len < 10) {
+			BTMTK_ERR("%s: query event too short [%d]", __func__, len);
+			return -EPROTO;
+		}
 		/* handle command complete(query) */
 		// store dbm value
 		cif_dev->dy_pwr.dy_max_dbm = *(buf + 7);
 		cif_dev->dy_pwr.dy_min_dbm = *(buf + 8);
 		cif_dev->dy_pwr.lp_bdy_dbm = *(buf + 9);
 	} else {
+		if (len < 8) {
+			BTMTK_ERR("%s: set event too short [%d]", __func__, len);
+			return -EPROTO;
+		}
 		/* handle command complete(set) */
 		cif_dev->dy_pwr.fw_sel_dbm = *(buf + 7); //store the dbm value fw select
 	}
 
-callback:
 	BTMTK_INFO("%s: mode[%d], lp_cur_lv[%d], dy_max_dbm[%d], dy_min_dbm[%d], lp_bdy_dbm[%d], fw_sel_dbm[%d]",
 		__func__, *(buf + 6),
 		cif_dev->dy_pwr.lp_cur_lv,
@@ -929,11 +951,13 @@ callback:
 		cif_dev->dy_pwr.lp_bdy_dbm,
 		cif_dev->dy_pwr.fw_sel_dbm);
 
-	// run callback function
-	if (cif_dev->dy_pwr.cb) {
-		cif_dev->dy_pwr.cb(buf, len);
-		cif_dev->dy_pwr.cb = NULL;
-	}
+deliver_cb:
+	spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+	dy_cb = cif_dev->dy_pwr.cb;
+	cif_dev->dy_pwr.cb = NULL;
+	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+	if (dy_cb)
+		return dy_cb(buf, len);
 
 	return 0;
 }
@@ -944,6 +968,7 @@ int btmtk_inttrx_DynamicAdjustTxPower(uint8_t mode, int8_t req_val, BT_RX_EVT_HA
 	uint8_t cmd_query[5] = {0x01, 0x2D, 0xFC, 0x01, 0x01};
 	uint8_t cmd_set[6] = {0x01, 0x2D, 0xFC, 0x02, 0x02, (uint8_t)req_val};
 	int8_t set_val;
+	int ret;
 	/*
 	Query
 		Cmd: 01 2D FC 01 01
@@ -963,9 +988,6 @@ int btmtk_inttrx_DynamicAdjustTxPower(uint8_t mode, int8_t req_val, BT_RX_EVT_HA
 	if (!bt_pwrctrl_support())
 		return 1;
 
-	/* register call back */
-	cif_dev->dy_pwr.cb = cb;
-
 	BTMTK_INFO("%s: mode[%d], lp_cur_lv[%d], dy_max_dbm[%d], dy_min_dbm[%d], lp_bdy_dbm[%d], fw_sel_dbm[%d], req_val[%d]",
 		__func__, mode,
 		cif_dev->dy_pwr.lp_cur_lv,
@@ -976,12 +998,12 @@ int btmtk_inttrx_DynamicAdjustTxPower(uint8_t mode, int8_t req_val, BT_RX_EVT_HA
 		req_val);
 
 	if (mode == HCI_CMD_DY_ADJ_PWR_QUERY) {
-		// send cmd
-		btmtk_btif_internal_trx(cmd_query,
-								sizeof(cmd_query),
-								btmtk_inttrx_DynamicAdjustTxPower_cb,
-								FALSE,
-								is_blocking);
+		ret = btmtk_btif_internal_trx_dy_pwr(cmd_query,
+						     sizeof(cmd_query),
+						     btmtk_inttrx_DynamicAdjustTxPower_cb,
+						     cb,
+						     FALSE,
+						     is_blocking);
 	} else {
 		// do not send if not support
 		if (cif_dev->dy_pwr.dy_max_dbm <= cif_dev->dy_pwr.dy_min_dbm) {
@@ -1010,14 +1032,15 @@ int btmtk_inttrx_DynamicAdjustTxPower(uint8_t mode, int8_t req_val, BT_RX_EVT_HA
 		BTMTK_INFO("%s: set_val[%d]", __func__, set_val);
 		cmd_set[5] = set_val;
 
-		btmtk_btif_internal_trx(cmd_set,
-								sizeof(cmd_set),
-								btmtk_inttrx_DynamicAdjustTxPower_cb,
-								FALSE,
-								is_blocking);
+		ret = btmtk_btif_internal_trx_dy_pwr(cmd_set,
+						     sizeof(cmd_set),
+						     btmtk_inttrx_DynamicAdjustTxPower_cb,
+						     cb,
+						     FALSE,
+						     is_blocking);
 	}
 
-	return 0;
+	return ret;
 }
 
 
@@ -1706,8 +1729,14 @@ int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal)
 	btmtk_rx_flush();
 #endif
 
-	cif_dev->internal_trx.cb = NULL;
-	spin_lock_init(&cif_dev->internal_trx.lock);
+	{
+		unsigned long flags;
+
+		spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+		if (!cif_dev->internal_trx.active)
+			cif_dev->internal_trx.draining = false;
+		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+	}
 
 #if SUPPORT_BT_THREAD
 	/* 6. Create TX thread with PS state machine */

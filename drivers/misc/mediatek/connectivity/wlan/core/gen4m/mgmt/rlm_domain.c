@@ -1439,7 +1439,7 @@ int oplusSendPassiveDomainInfo(struct ADAPTER *prAdapter)
     struct CMD_SET_DOMAIN_INFO *prCmd;
     struct DOMAIN_SUBBAND_INFO *prSubBand;
     uint16_t u2TargetCountryCode;
-    uint8_t i, j;
+    unsigned int i, j;
     OPLUS_DOMAIN_INFO_ENTRY *arSupportedRegDomains_Passive = NULL;
     arSupportedRegDomains_Passive = get_passive_channel_cfg();
     if (arSupportedRegDomains_Passive == NULL) {

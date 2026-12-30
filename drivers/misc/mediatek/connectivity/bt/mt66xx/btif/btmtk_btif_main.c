@@ -1406,51 +1406,108 @@ int btmtk_btif_send_cmd(struct btmtk_dev *bdev, struct sk_buff *skb, int delay, 
 	return ret;
 }
 
-static void btmtk_btif_internal_trx_work(struct work_struct *work)
+static int btmtk_btif_run_trx(struct btmtk_btif_dev *cif_dev)
 {
-	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	struct internal_trx_st *trx = &cif_dev->internal_trx;
+	unsigned long flags;
+	uint32_t seq;
+	int ret;
 
-	btmtk_send_data(g_sbdev->hdev, cif_dev->internal_trx.buf, cif_dev->internal_trx.buf_len);
-	if (!wait_for_completion_timeout(&cif_dev->internal_trx.comp, msecs_to_jiffies(2000)))
-		BTMTK_ERR("[internal trx] wait event timeout!");
-	BTMTK_INFO("[internal trx] complete");
-	cif_dev->internal_trx.cb = NULL;
+	spin_lock_irqsave(&trx->lock, flags);
+	seq = trx->seq;
+	spin_unlock_irqrestore(&trx->lock, flags);
+	ret = btmtk_send_data(g_sbdev->hdev, trx->buf, trx->buf_len);
+	if (ret < 0)
+		ret = -ENOMEM;
+	else if (!wait_for_completion_timeout(&trx->comp, msecs_to_jiffies(2000)))
+		ret = -ETIMEDOUT;
+	else
+		ret = 0;
+
+	spin_lock_irqsave(&trx->lock, flags);
+	if (ret && trx->seq == seq && !trx->cb) {
+		/* RX owns the callback until it publishes the result. */
+		spin_unlock_irqrestore(&trx->lock, flags);
+		wait_for_completion(&trx->comp);
+		spin_lock_irqsave(&trx->lock, flags);
+	}
+	if (trx->seq != seq) {
+		ret = -ECANCELED;
+	} else {
+		/* Drain the late event before allowing another command. */
+		trx->draining = ret == -ETIMEDOUT && trx->cb;
+		trx->cb = NULL;
+		if (trx->is_dy_pwr)
+			cif_dev->dy_pwr.cb = NULL;
+		if (!ret)
+			ret = trx->result;
+		trx->active = false;
+	}
+	spin_unlock_irqrestore(&trx->lock, flags);
+	return ret;
 }
 
+static void btmtk_btif_internal_trx_work(struct work_struct *work)
+{
+	int ret = btmtk_btif_run_trx(g_sbdev->cif_dev);
+
+	if (ret)
+		BTMTK_ERR("[internal trx] failed: %d", ret);
+}
+
+static int btmtk_btif_internal_trx_common(uint8_t *buf, uint32_t count,
+					  BT_RX_EVT_HANDLER_CB cb,
+					  bool set_dy_pwr,
+					  BT_RX_EVT_HANDLER_CB dy_pwr_cb,
+					  bool send_to_stack,
+					  bool is_blocking)
+{
+	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	unsigned long flags;
+
+	if (!buf || !cb || count < 3 || count > sizeof(cif_dev->internal_trx.buf))
+		return -EINVAL;
+	spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+	if (cif_dev->internal_trx.active || cif_dev->internal_trx.draining) {
+		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+		return -EBUSY;
+	}
+	++cif_dev->internal_trx.seq;
+	cif_dev->internal_trx.active = true;
+	cif_dev->internal_trx.opcode = buf[1] | (buf[2] << 8);
+	cif_dev->internal_trx.send_to_stack = send_to_stack;
+	cif_dev->internal_trx.is_dy_pwr = set_dy_pwr;
+	memcpy(cif_dev->internal_trx.buf, buf, count);
+	cif_dev->internal_trx.buf_len = count;
+	if (set_dy_pwr)
+		cif_dev->dy_pwr.cb = dy_pwr_cb;
+	reinit_completion(&cif_dev->internal_trx.comp);
+	cif_dev->internal_trx.cb = cb;
+	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+	BTMTK_INFO_RAW(buf, count, "[internal trx] len[%d] TX: ", count);
+	if (is_blocking)
+		return btmtk_btif_run_trx(cif_dev);
+	schedule_work(&internal_trx_work);
+	return 0;
+}
 
 int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count,
 									BT_RX_EVT_HANDLER_CB cb,
 									bool send_to_stack,
 									bool is_blocking)
 {
-	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	return btmtk_btif_internal_trx_common(buf, count, cb, false, NULL,
+					      send_to_stack, is_blocking);
+}
 
-	spin_lock_irqsave(&cif_dev->internal_trx.lock, cif_dev->internal_trx.flag);
-	if (cif_dev->internal_trx.cb) {
-		BTMTK_ERR("unable to do internal trx before previous trx done");
-		return -1;
-	}
-	cif_dev->internal_trx.cb = cb;
-	spin_unlock_irqrestore(&cif_dev->internal_trx.lock, cif_dev->internal_trx.flag);
-
-	cif_dev->internal_trx.opcode = *(buf + 1) + (*(buf + 2) << 8);
-	cif_dev->internal_trx.send_to_stack = send_to_stack;
-	if (count > 256) {
-		BTMTK_ERR("internal command buffer larger than provided");
-		return -1;
-	}
-	memcpy(cif_dev->internal_trx.buf, buf, count);
-	cif_dev->internal_trx.buf_len = count;
-	BTMTK_INFO_RAW(buf, count, "[internal trx] len[%d] TX: ", count);
-	if (is_blocking) {
-		btmtk_send_data(g_sbdev->hdev, cif_dev->internal_trx.buf, cif_dev->internal_trx.buf_len);
-		if (!wait_for_completion_timeout(&cif_dev->internal_trx.comp, msecs_to_jiffies(2000)))
-			BTMTK_ERR("[internal trx] wait event timeout!");
-		BTMTK_INFO("[internal trx] complete");
-		cif_dev->internal_trx.cb = NULL;
-	} else
-		schedule_work(&internal_trx_work);
-	return 0;
+int btmtk_btif_internal_trx_dy_pwr(uint8_t *buf, uint32_t count,
+				   BT_RX_EVT_HANDLER_CB cb,
+				   BT_RX_EVT_HANDLER_CB dy_pwr_cb,
+				   bool send_to_stack,
+				   bool is_blocking)
+{
+	return btmtk_btif_internal_trx_common(buf, count, cb, true, dy_pwr_cb,
+					      send_to_stack, is_blocking);
 }
 
 int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
@@ -1492,13 +1549,31 @@ int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
 	}
 
 	/* handle command complete evt if callback is registered */
-	if (cif_dev->internal_trx.cb != NULL) {
-		if (skb->data[0] == HCI_EVT_COMPLETE_EVT && \
-			cif_dev->internal_trx.opcode == skb->data[3] + (skb->data[4] << 8)) {
+	if (skb->len >= 5 && skb->data[0] == HCI_EVT_COMPLETE_EVT) {
+		BT_RX_EVT_HANDLER_CB trx_cb = NULL;
+		bool send_to_stack = true;
+		unsigned long flags;
+
+		spin_lock_irqsave(&cif_dev->internal_trx.lock, flags);
+		if (cif_dev->internal_trx.draining &&
+		    cif_dev->internal_trx.opcode == (skb->data[3] | (skb->data[4] << 8))) {
+			send_to_stack = cif_dev->internal_trx.send_to_stack;
+			cif_dev->internal_trx.draining = false;
+			spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+			return send_to_stack ? 0 : -1;
+		}
+		if (cif_dev->internal_trx.cb != NULL &&
+		    cif_dev->internal_trx.opcode == (skb->data[3] | (skb->data[4] << 8))) {
+			trx_cb = cif_dev->internal_trx.cb;
+			send_to_stack = cif_dev->internal_trx.send_to_stack;
+			cif_dev->internal_trx.cb = NULL;
+		}
+		spin_unlock_irqrestore(&cif_dev->internal_trx.lock, flags);
+		if (trx_cb) {
 			BTMTK_INFO_RAW(skb->data, (int)skb->len, "[internal trx] len[%d] RX: ", (int)skb->len);
-			cif_dev->internal_trx.cb(skb->data, (int)skb->len);
+			cif_dev->internal_trx.result = trx_cb(skb->data, (int)skb->len);
 			complete(&cif_dev->internal_trx.comp);
-			if (!cif_dev->internal_trx.send_to_stack)
+			if (!send_to_stack)
 				return -1; // do not send to stack
 		}
 	}
@@ -1558,6 +1633,7 @@ static int btmtk_cif_probe(struct platform_device *pdev)
 
 	/* 4. Init completion */
 	init_completion(&cif_dev->rst_comp);
+	spin_lock_init(&cif_dev->internal_trx.lock);
 	init_completion(&cif_dev->internal_trx.comp);
 
 	/* 5. Init semaphore */

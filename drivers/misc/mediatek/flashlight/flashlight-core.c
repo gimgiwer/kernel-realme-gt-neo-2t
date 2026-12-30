@@ -171,6 +171,49 @@ static int fl_set_torch_raw(struct flashlight_dev *fdev, int raw)
 	fdev->level = raw >> 1;
 	return 0;
 }
+
+static int fl_set_torch_ui(struct flashlight_dev *fdev, int ui_level)
+{
+	struct flashlight_dev_arg fl_dev_arg;
+	int max_raw = 30;
+	int ret;
+
+	if (!fdev || !fdev->ops) {
+		pr_info("Failed with no flashlight ops\n");
+		return -EINVAL;
+	}
+	if (ui_level < 0 || ui_level > 10)
+		return -EINVAL;
+
+#ifdef CONFIG_MTK_FLASHLIGHT_PT
+	if (pt_is_low(pt_low_vol, pt_low_bat, pt_over_cur) &&
+			fdev->low_pt_level >= 0) {
+		max_raw = clamp_t(int, fdev->low_pt_level, 0, 15) * 2;
+		if (max_raw < 30)
+			pr_info("Clamp torch UI (%d) max_raw to (%d) since pt(%d,%d,%d)\n",
+					ui_level, max_raw, pt_low_vol,
+					pt_low_bat, pt_over_cur);
+	}
+#endif
+
+	fl_dev_arg.channel = fdev->dev_id.channel;
+	/* Bits [15:8] carry optional (max_raw + 1) PT ceiling; 0 means uncapped. */
+	fl_dev_arg.arg = ui_level | (max_raw < 30 ? ((max_raw + 1) << 8) : 0);
+	ret = fdev->ops->flashlight_ioctl(FLASH_IOC_SET_TORCH_UI,
+				(unsigned long)&fl_dev_arg);
+	if (ret) {
+		pr_info("Failed to set torch UI (%d)\n", ret);
+		return ret;
+	}
+
+	/* Driver writes back the applied raw step (0..max_raw) on success. */
+	if (fl_dev_arg.arg >= 0 && fl_dev_arg.arg <= max_raw)
+		fdev->level = fl_dev_arg.arg >> 1;
+	else
+		pr_warn_once("Driver did not return applied torch raw step (%d, max=%d)\n",
+			     fl_dev_arg.arg, max_raw);
+	return 0;
+}
 static int fl_set_flash_mode(struct flashlight_dev *fdev, int mode)
 {
 	struct flashlight_dev_arg fl_dev_arg;
@@ -1067,6 +1110,28 @@ static long _flashlight_ioctl(
 				type, ct, part, fl_arg.arg);
 		mutex_lock(&fl_mutex);
 		ret = fl_set_torch_raw(fdev, fl_arg.arg);
+		mutex_unlock(&fl_mutex);
+		break;
+
+	case FLASH_IOC_SET_TORCH_UI:
+		pr_debug("FLASH_IOC_SET_TORCH_UI(%d,%d,%d): %d\n",
+				type, ct, part, fl_arg.arg);
+		mutex_lock(&fl_mutex);
+		ret = fl_set_torch_ui(fdev, fl_arg.arg);
+		mutex_unlock(&fl_mutex);
+		break;
+
+	case FLASH_IOC_SET_SMART_TORCH:
+		pr_debug("FLASH_IOC_SET_SMART_TORCH(%d,%d,%d): %d\n",
+				type, ct, part, fl_arg.arg);
+		mutex_lock(&fl_mutex);
+		if (fdev->ops)
+			ret = fdev->ops->flashlight_ioctl(
+					cmd, (unsigned long)&fl_dev_arg);
+		else {
+			pr_info("Failed with no flashlight ops\n");
+			ret = -ENOTTY;
+		}
 		mutex_unlock(&fl_mutex);
 		break;
 

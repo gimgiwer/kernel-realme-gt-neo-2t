@@ -106,12 +106,16 @@ static ssize_t strobe_timeout_store(struct device *dev,
 {
 	int rc;
 	struct flashlight_device *flashlight_dev = to_flashlight_device(dev);
-	long timeout;
+	int timeout;
 
-	rc = kstrtol(buf, 0, &timeout);
+	rc = kstrtoint(buf, 0, &timeout);
 	if (rc)
 		return rc;
-	rc =  flashlight_dev->ops->set_strobe_timeout(flashlight_dev, timeout);
+	mutex_lock(&flashlight_dev->ops_lock);
+	rc = -ENXIO;
+	if (flashlight_dev->ops && flashlight_dev->ops->set_strobe_timeout)
+		rc = flashlight_dev->ops->set_strobe_timeout(flashlight_dev, timeout);
+	mutex_unlock(&flashlight_dev->ops_lock);
 	if (rc == 0)
 		rc = count;
 	return rc;
@@ -296,7 +300,7 @@ struct flashlight_device *flashlight_device_register(const char *name,
 	int rc;
 
 	pr_debug("%s: name=%s\n", __func__, name);
-	flashlight_dev = devm_kzalloc(parent, sizeof(*flashlight_dev), GFP_KERNEL);
+	flashlight_dev = kzalloc(sizeof(*flashlight_dev), GFP_KERNEL);
 	if (!flashlight_dev)
 		return ERR_PTR(-ENOMEM);
 
@@ -305,19 +309,23 @@ struct flashlight_device *flashlight_device_register(const char *name,
 	flashlight_dev->dev.class = flashlight_class;
 	flashlight_dev->dev.parent = parent;
 	flashlight_dev->dev.release = flashlight_device_release;
-	dev_set_name(&flashlight_dev->dev, name);
+	rc = dev_set_name(&flashlight_dev->dev, "%s", name);
+	if (rc) {
+		put_device(&flashlight_dev->dev);
+		return ERR_PTR(rc);
+	}
 	dev_set_drvdata(&flashlight_dev->dev, devdata);
 	/* Copy properties */
 	if (props) {
 		memcpy(&flashlight_dev->props, props,
 		       sizeof(struct flashlight_properties));
 	}
-	rc = device_register(&flashlight_dev->dev);
+	flashlight_dev->ops = ops;
+	rc = device_add(&flashlight_dev->dev);
 	if (rc) {
-		kfree(flashlight_dev);
+		put_device(&flashlight_dev->dev);
 		return ERR_PTR(rc);
 	}
-	flashlight_dev->ops = ops;
 	return flashlight_dev;
 }
 EXPORT_SYMBOL(flashlight_device_register);

@@ -106,6 +106,10 @@ struct flashlight_user_arg {
 #define FLASH_IOC_GET_HW_TIMEOUT           _IOWR(FLASHLIGHT_MAGIC, 240, int)
 /* Direct 31-step MT6360 torch DAC control (0..30 = 25..400 mA, 12.5 mA/step). */
 #define FLASH_IOC_SET_TORCH_RAW            _IOR(FLASHLIGHT_MAGIC, 245, int)
+/* Enable/disable kernel-only Smart Torch smooth start on MT6360 CH1 (0=direct, 1=smart). */
+#define FLASH_IOC_SET_SMART_TORCH          _IOR(FLASHLIGHT_MAGIC, 246, int)
+/* CH1 perceptual index 0..10. */
+#define FLASH_IOC_SET_TORCH_UI             _IOR(FLASHLIGHT_MAGIC, 247, int)
 #define FLASH_IOC_GET_HW_FAULT             _IOR(FLASHLIGHT_MAGIC, 250, int)
 #define FLASH_IOC_GET_HW_FAULT2            _IOR(FLASHLIGHT_MAGIC, 251, int)
 #define FLASH_IOC_SET_FLASH_MODE           _IOWR(FLASHLIGHT_MAGIC, 256, int)

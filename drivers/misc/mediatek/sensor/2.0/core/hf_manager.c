@@ -32,6 +32,10 @@ static struct task_struct *task;
 static DEFINE_SPINLOCK(hf_lux_lock);
 static int hf_last_lux;
 static u64 hf_last_lux_ns;
+static int hf_last_rear_lux;
+static u64 hf_last_rear_lux_ns;
+static u64 hf_rear_unblind_ns;
+static bool hf_rear_als_blinded;
 
 bool hf_manager_get_last_lux(int *lux, u64 max_age_ms)
 {
@@ -52,6 +56,69 @@ bool hf_manager_get_last_lux(int *lux, u64 max_age_ms)
 	return true;
 }
 EXPORT_SYMBOL_GPL(hf_manager_get_last_lux);
+
+static int hf_manager_event_to_lux(struct hf_manager *manager,
+		const struct hf_manager_event *event)
+{
+	struct hf_device *hf_dev = manager->hf_dev;
+	uint32_t gain = 1;
+	int i;
+
+	if (hf_dev && hf_dev->support_list) {
+		for (i = 0; i < hf_dev->support_size; ++i) {
+			if (hf_dev->support_list[i].sensor_type ==
+			    event->sensor_type) {
+				gain = hf_dev->support_list[i].gain;
+				break;
+			}
+		}
+	}
+	/* mn29005 reports centilux (gain=100) while nanohub reports lux (gain=1). */
+	if (gain > 1)
+		return (u32)event->word[0] / gain;
+	return event->word[0];
+}
+
+/* Kernel-internal (non-exported) to keep Module.symvers KABI unchanged. */
+bool hf_manager_get_last_rear_lux(int *lux, u64 max_age_ms)
+{
+	unsigned long flags;
+	u64 now, ts;
+	int sample;
+	bool blinded;
+
+	if (!lux)
+		return false;
+	spin_lock_irqsave(&hf_lux_lock, flags);
+	blinded = hf_rear_als_blinded;
+	ts = hf_last_rear_lux_ns;
+	sample = hf_last_rear_lux;
+	spin_unlock_irqrestore(&hf_lux_lock, flags);
+	now = ktime_get_boot_ns();
+	if (blinded || !ts || div_u64(now - ts, NSEC_PER_MSEC) > max_age_ms)
+		return false;
+	*lux = sample;
+	return true;
+}
+
+void hf_manager_set_rear_als_blinded(bool blinded)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&hf_lux_lock, flags);
+	if (blinded) {
+		hf_rear_als_blinded = true;
+		hf_last_rear_lux_ns = 0;
+	} else if (hf_rear_als_blinded) {
+		u64 now = ktime_get_boot_ns();
+
+		hf_rear_als_blinded = false;
+		/* Blank 300ms (>=1 mn29xxx poll cycle) so glare integrated while LED was on cannot poison cache. */
+		hf_rear_unblind_ns = (U64_MAX - now > 300ULL * NSEC_PER_MSEC) ?
+			now + 300ULL * NSEC_PER_MSEC : U64_MAX;
+	}
+	spin_unlock_irqrestore(&hf_lux_lock, flags);
+}
 
 struct coordinate {
 	int8_t sign[3];
@@ -231,6 +298,21 @@ static int hf_manager_io_report(struct hf_manager *manager,
 		if (ts >= hf_last_lux_ns) {
 			hf_last_lux = event->word[0];
 			hf_last_lux_ns = ts;
+		}
+		spin_unlock_irqrestore(&hf_lux_lock, flags);
+	} else if (event->sensor_type == SENSOR_TYPE_REAR_ALS &&
+		   event->action == DATA_ACTION && event->word[0] >= 0 &&
+		   event->timestamp > 0) {
+		unsigned long flags;
+		u64 ts = min_t(u64, event->timestamp, ktime_get_boot_ns());
+		int lux = hf_manager_event_to_lux(manager, event);
+
+		/* Ignore rear ALS samples captured while CH1 LED is on or in flight. */
+		spin_lock_irqsave(&hf_lux_lock, flags);
+		if (!hf_rear_als_blinded && ts > hf_rear_unblind_ns &&
+		    ts >= hf_last_rear_lux_ns) {
+			hf_last_rear_lux = lux;
+			hf_last_rear_lux_ns = ts;
 		}
 		spin_unlock_irqrestore(&hf_lux_lock, flags);
 	}

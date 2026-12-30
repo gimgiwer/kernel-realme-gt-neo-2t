@@ -173,5 +173,7 @@ int hf_client_poll_sensor_timeout(struct hf_client *client,
 int hf_client_custom_cmd(struct hf_client *client,
 		uint8_t sensor_type, struct custom_cmd *cust_cmd);
 bool hf_manager_get_last_lux(int *lux, u64 max_age_ms);
+bool hf_manager_get_last_rear_lux(int *lux, u64 max_age_ms);
+void hf_manager_set_rear_als_blinded(bool blinded);
 
 #endif

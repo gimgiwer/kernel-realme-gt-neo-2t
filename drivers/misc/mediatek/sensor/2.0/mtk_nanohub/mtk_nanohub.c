@@ -11,6 +11,7 @@
 #include <linux/platform_device.h>
 #include <linux/dma-mapping.h>
 #include <linux/atomic.h>
+#include <linux/mutex.h>
 #include <linux/types.h>
 #include <linux/module.h>
 #include <linux/suspend.h>
@@ -2199,6 +2200,7 @@ static struct notifier_block mtk_nanohub_ready_notifier = {
 };
 
 #ifdef OPLUS_FEATURE_SENSOR
+static DEFINE_MUTEX(infrared_oc_mutex);
 static int infrared_set_power(int on,bool boc){
 	int ret = 0;
 	static int power_cnt = 0;
@@ -2264,8 +2266,14 @@ static int mtk_nanohub_enable(struct hf_device *hfdev,
 		return 0;
 	/* pr_notice("%s [%d,%d]\n", __func__, sensor_type, en); */
 #if OPLUS_FEATURE_SENSOR
-	if(sensor_type == SENSOR_TYPE_PROXIMITY && mtk_nanohub_dev->infrared_power_ctrl){
-		infrared_set_power(en,false);
+	if (sensor_type == SENSOR_TYPE_PROXIMITY) {
+		struct mtk_nanohub_device *dev;
+
+		mutex_lock(&infrared_oc_mutex);
+		dev = READ_ONCE(mtk_nanohub_dev);
+		if (dev && READ_ONCE(dev->infrared_power_ctrl))
+			infrared_set_power(en, false);
+		mutex_unlock(&infrared_oc_mutex);
 	}
 #endif
 	return mtk_nanohub_enable_to_hub(type_to_id(sensor_type), en);
@@ -3015,13 +3023,20 @@ static void init_infrared_oc_handler(void (*vibr_oc_func)(void))
 
 static void infrared_oc_handler(void)
 {
-    if (!mtk_nanohub_dev || !READ_ONCE(mtk_nanohub_dev->infrared_power_ctrl))
-        return;
-    pr_info("%s: disable vibr for oc intr happened\n", __func__);
-    //when oc should disable voltage 3ms at least and enable voltage
-    infrared_set_power(0,true);
-    mdelay(3);
-    infrared_set_power(1,false);
+	struct mtk_nanohub_device *dev;
+
+	mutex_lock(&infrared_oc_mutex);
+	dev = READ_ONCE(mtk_nanohub_dev);
+	if (!dev || !READ_ONCE(dev->infrared_power_ctrl)) {
+		mutex_unlock(&infrared_oc_mutex);
+		return;
+	}
+	pr_info("%s: disable vibr for oc intr happened\n", __func__);
+	//when oc should disable voltage 3ms at least and enable voltage
+	infrared_set_power(0, true);
+	mdelay(3);
+	infrared_set_power(1, false);
+	mutex_unlock(&infrared_oc_mutex);
 }
 
 static int mtk_parse_dts(struct mtk_nanohub_device *mtk_ndevice, struct platform_device *p_device)
@@ -3042,26 +3057,31 @@ static int mtk_parse_dts(struct mtk_nanohub_device *mtk_ndevice, struct platform
 
 static void infrared_power_timer_func(struct work_struct *dwork)
 {
-    int ret = 0;
-    pmic_enable_interrupt(INT_VIBR_OC, 0, "vibr");
-    ret = regulator_disable(mtk_nanohub_dev->power_3v);
-    if (ret) {
-        printk("Regulator power_3v disable failed\n");
-        ret = regulator_enable(mtk_nanohub_dev->power_3v);
-        printk("regulator_enable power_3v:%d\n", ret);
-        return;
-    }
+	struct mtk_nanohub_device *dev =
+		container_of(to_delayed_work(dwork),
+			     struct mtk_nanohub_device, infrared_power_work);
+	int ret = 0;
 
-    return;
+	if (!dev->power_3v)
+		return;
+	pmic_enable_interrupt(INT_VIBR_OC, 0, "vibr");
+	ret = regulator_disable(dev->power_3v);
+	if (ret) {
+		printk("Regulator power_3v disable failed\n");
+		ret = regulator_enable(dev->power_3v);
+		printk("regulator_enable power_3v:%d\n", ret);
+		return;
+	}
+
+	return;
 }
 
 static int mtk_nanohub_probe_info(struct platform_device *pdev)
 {
-	mtk_parse_dts(mtk_nanohub_dev,pdev);
-	mtk_nanohub_dev->infrared_power_ctrl = 1;
-	init_infrared_oc_handler(infrared_oc_handler);
-
+	mtk_parse_dts(mtk_nanohub_dev, pdev);
 	INIT_DELAYED_WORK(&mtk_nanohub_dev->infrared_power_work, infrared_power_timer_func);
+	WRITE_ONCE(mtk_nanohub_dev->infrared_power_ctrl, 1);
+	init_infrared_oc_handler(infrared_oc_handler);
 
 	printk(" ----mtk_nanohub_probe_info %s[%d]----\n", __FUNCTION__, __LINE__);
 	return 0;
@@ -3083,12 +3103,18 @@ static void mtk_nanohub_stop_workers(struct mtk_nanohub_device *device)
 static void mtk_nanohub_stop_infrared(struct mtk_nanohub_device *device)
 {
 #ifdef OPLUS_FEATURE_SENSOR
-	if (READ_ONCE(device->infrared_power_ctrl)) {
+	bool was_active;
+
+	mutex_lock(&infrared_oc_mutex);
+	was_active = READ_ONCE(device->infrared_power_ctrl);
+	if (was_active) {
 		WRITE_ONCE(device->infrared_power_ctrl, 0);
 		pmic_enable_interrupt(INT_VIBR_OC, 0, "vibr");
-		pmic_register_interrupt_callback(INT_VIBR_OC, NULL);
-		cancel_delayed_work_sync(&device->infrared_power_work);
 	}
+	WRITE_ONCE(mtk_nanohub_dev, NULL);
+	mutex_unlock(&infrared_oc_mutex);
+	if (was_active)
+		cancel_delayed_work_sync(&device->infrared_power_work);
 #endif
 }
 

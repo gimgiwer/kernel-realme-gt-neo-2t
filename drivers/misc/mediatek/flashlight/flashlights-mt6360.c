@@ -1439,9 +1439,12 @@ static int mt6360_operate(int channel, int enable)
 		}
 
 		if (!ret) {
-			if (sinks & BIT(MT6360_CHANNEL_CH1))
+			if (sinks & BIT(MT6360_CHANNEL_CH1)) {
 				mt6360_active_mode[MT6360_CHANNEL_CH1] =
 					mt6360_en_ch1 ? mode : MT6360_DISABLE;
+				if (!mt6360_en_ch1)
+					hf_manager_set_rear_als_blinded(false);
+			}
 			if (sinks & BIT(MT6360_CHANNEL_CH2))
 				mt6360_active_mode[MT6360_CHANNEL_CH2] =
 					mt6360_en_ch2 ? mode : MT6360_DISABLE;
@@ -1701,7 +1704,7 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 					mt6360_last_raw_ch1 = raw;
 					mt6360_level_ch1 = duty;
 					if (cmd == FLASH_IOC_SET_TORCH_UI)
-						fl_arg->arg = raw;
+						fl_arg->arg = mt6360_cur_raw;
 					mutex_unlock(&mt6360_mutex);
 					return 0;
 				}
@@ -1710,7 +1713,9 @@ static int mt6360_ioctl(unsigned int cmd, unsigned long arg)
 			if (!ret) {
 				mt6360_level_ch1 = duty;
 				if (cmd == FLASH_IOC_SET_TORCH_UI)
-					fl_arg->arg = raw;
+					fl_arg->arg = mt6360_torch_active ?
+						min(raw, mt6360_thermal_cap_raw) :
+						raw;
 			}
 		} else {
 			ret = flashlight_set_torch_brightness(fdev, raw);

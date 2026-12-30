@@ -963,13 +963,13 @@ static long _flashlight_ioctl(
 		return -EFAULT;
 	}
 
-	/* find flashlight device */
+	/* find flashlight device and keep fl_mutex held across dispatch */
 	mutex_lock(&fl_mutex);
 	fdev = flashlight_find_dev_by_index(
 			flashlight_get_type_index(fl_arg.type_id),
 			flashlight_get_ct_index(fl_arg.ct_id));
-	mutex_unlock(&fl_mutex);
 	if (!fdev) {
+		mutex_unlock(&fl_mutex);
 		pr_info_ratelimited("Find no flashlight device\n");
 		return -EINVAL;
 	}
@@ -982,6 +982,7 @@ static long _flashlight_ioctl(
 	part = fdev->dev_id.part;
 
 	if (flashlight_verify_index(type, ct, part)) {
+		mutex_unlock(&fl_mutex);
 		pr_info("Failed with error index\n");
 		return -EINVAL;
 	}
@@ -1004,37 +1005,31 @@ static long _flashlight_ioctl(
 		if (copy_to_user((void __user *)arg, (void *)&fl_arg,
 					sizeof(struct flashlight_user_arg))) {
 			pr_info("Failed to copy power status to user\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
 	case FLASH_IOC_LOW_POWER_DETECT_START:
 		pr_debug("FLASH_IOC_LOW_POWER_DETECT_START(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		fdev->low_pt_level = fl_arg.arg;
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_LOW_POWER_DETECT_END:
 		pr_debug("FLASH_IOC_LOW_POWER_DETECT_END(%d,%d,%d)\n",
 				type, ct, part);
-		mutex_lock(&fl_mutex);
 		fdev->low_pt_level = -1;
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_IS_CHARGER_READY:
-		mutex_lock(&fl_mutex);
 		flashlight_update_charger_status(fdev);
-		mutex_unlock(&fl_mutex);
 		fl_arg.arg = fdev->charger_status;
 		pr_debug("FLASH_IOC_IS_CHARGER_READY(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
 		if (copy_to_user((void __user *)arg, (void *)&fl_arg,
 					sizeof(struct flashlight_user_arg))) {
 			pr_info("Failed to copy charger status to user\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
@@ -1048,7 +1043,7 @@ static long _flashlight_ioctl(
 		if (copy_to_user((void __user *)arg, (void *)&fl_arg,
 					sizeof(struct flashlight_user_arg))) {
 			pr_info("Failed to copy hardware status to user\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
@@ -1065,7 +1060,7 @@ static long _flashlight_ioctl(
 			}
 		} else {
 			pr_info("Failed with no flashlight ops\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
@@ -1079,7 +1074,7 @@ static long _flashlight_ioctl(
 					cmd, (unsigned long)&fl_dev_arg);
 		} else {
 			pr_info("Failed with no flashlight ops\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
@@ -1093,38 +1088,31 @@ static long _flashlight_ioctl(
 		if (copy_to_user((void __user *)arg, (void *)&fl_arg,
 					sizeof(struct flashlight_user_arg))) {
 			pr_info("Failed to copy part id to user\n");
-			return -EFAULT;
+			ret = -EFAULT;
 		}
 		break;
 
 	case FLASH_IOC_SET_DUTY:
 		pr_debug("FLASH_IOC_SET_DUTY(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		ret = fl_set_level(fdev, fl_arg.arg);
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_SET_TORCH_RAW:
 		pr_debug("FLASH_IOC_SET_TORCH_RAW(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		ret = fl_set_torch_raw(fdev, fl_arg.arg);
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_SET_TORCH_UI:
 		pr_debug("FLASH_IOC_SET_TORCH_UI(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		ret = fl_set_torch_ui(fdev, fl_arg.arg);
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_SET_SMART_TORCH:
 		pr_debug("FLASH_IOC_SET_SMART_TORCH(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		if (fdev->ops)
 			ret = fdev->ops->flashlight_ioctl(
 					cmd, (unsigned long)&fl_dev_arg);
@@ -1132,23 +1120,18 @@ static long _flashlight_ioctl(
 			pr_info("Failed with no flashlight ops\n");
 			ret = -ENOTTY;
 		}
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_SET_ONOFF:
 		pr_debug("FLASH_IOC_SET_ONOFF(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		ret = fl_enable(fdev, fl_arg.arg);
-		mutex_unlock(&fl_mutex);
 		break;
 
 	case FLASH_IOC_SET_FLASH_MODE:
 		pr_debug("FLASH_IOC_SET_FLASH_MODE(%d,%d,%d): %d\n",
 				type, ct, part, fl_arg.arg);
-		mutex_lock(&fl_mutex);
 		ret = fl_set_flash_mode(fdev, fl_arg.arg);
-		mutex_unlock(&fl_mutex);
 		break;
 	case FLASH_IOC_GET_DUTY_NUMBER:
 	case FLASH_IOC_GET_DUTY_CURRENT:
@@ -1162,11 +1145,11 @@ static long _flashlight_ioctl(
 					sizeof(struct flashlight_user_arg))) {
 				pr_info("Failed to copy arg to user cmd:%d\n",
 					_IOC_NR(cmd));
-				return -EFAULT;
+				ret = -EFAULT;
 			}
 		} else {
 			pr_info("Failed with no flashlight ops\n");
-			return -ENOTTY;
+			ret = -ENOTTY;
 		}
 		break;
 
@@ -1176,10 +1159,11 @@ static long _flashlight_ioctl(
 					cmd, (unsigned long)&fl_dev_arg);
 		else {
 			pr_info("Failed with no flashlight ops\n");
-			return -ENOTTY;
+			ret = -ENOTTY;
 		}
 		break;
 	}
+	mutex_unlock(&fl_mutex);
 
 	return ret;
 }

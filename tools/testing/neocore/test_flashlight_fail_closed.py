@@ -61,7 +61,7 @@ def main():
     source = Path(__file__).parents[3] / "drivers/misc/mediatek/flashlight/flashlights-mt6360.c"
     text = source.read_text()
     assert "mt6360_enable_fail_closed_locked" in text
-    assert text.count("mt6360_enable_fail_closed_locked(sinks)") == 2
+    assert text.count("mt6360_enable_fail_closed_locked(sinks)") == 3
 
     for sinks in (1, 2, 3):
         model = FlashlightModel(sinks)

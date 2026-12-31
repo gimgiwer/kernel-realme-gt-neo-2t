@@ -1,3 +1,4 @@
+diff --git a/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c b/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c
 --- a/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c
 +++ b/oplus/kernel/charger/charger_ic/oplus_battery_mtk6893R.c
 @@ -5890,6 +5890,7 @@
@@ -8,6 +9,7 @@
  	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
  	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
  };
+diff --git a/oplus/kernel/charger/oplus_charger.c b/oplus/kernel/charger/oplus_charger.c
 --- a/oplus/kernel/charger/oplus_charger.c
 +++ b/oplus/kernel/charger/oplus_charger.c
 @@ -938,9 +938,12 @@
@@ -25,13 +27,9 @@
  		case POWER_SUPPLY_PROP_CURRENT_MAX:
  			val->intval = 2000;
  			break;
-@@ -956,6 +959,9 @@
- 				val->intval = 4500 * 1000;
- 			}
- 			break;
+@@ -951 +954,4 @@
+-		case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 +		case POWER_SUPPLY_PROP_CYCLE_COUNT:
 +			val->intval = chip->batt_cc;
 +			break;
- 		default:
- 			pr_err("get prop %d is not supported in batt\n", psp);
- 			ret = -EINVAL;
++		case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:

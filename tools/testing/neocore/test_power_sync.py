@@ -51,7 +51,8 @@ def fixture():
     # Only the boot wait, write_node, profile launch and GED defaults.
     # An out-of-block launch runs independently of the boot service.
     wait = 'while [ "$(getprop sys.boot_completed)"'
-    early = service[service.index(wait) : service.index("# Telemetry and logging")]
+    end = ") >/dev/null 2>&1 &"
+    early = service[service.index(wait) : service.index(end) + len(end)]
     later = service.split("write_node /sys/module/ged/parameters/boost_amp 1\n")[1]
     launch = service.split("\n) &\n")[1]
     boot = launch + "\n" + early + "\n" + later.split("# Storage and VM")[0]
@@ -60,7 +61,7 @@ def fixture():
     boot = boot.replace('nohup /system/bin/sh "$MODDIR/power_sync.sh"', "launch")
     # Select the ordering without scheduling a real background service.
     boot = re.sub(r" < /dev/null &\s*$", "", boot, flags=re.MULTILINE)
-    boot = boot.replace(") >/dev/null 2>&1 &", ")")
+    boot = boot.replace(end, ")")
     functions = sync[sync.index("save_state() {") : sync.index("sync_bt_affinity() {")]
     once = sync[sync.index(wait) : sync.index("# Watch system settings")]
     result = MOCK + functions + "\nworker() (\n" + once + "\n)\n" + boot

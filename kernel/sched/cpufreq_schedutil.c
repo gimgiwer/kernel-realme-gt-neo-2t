@@ -39,14 +39,14 @@ EXPORT_SYMBOL(cpufreq_notifier_fp);
 /*
  * Prime CPU (A78, CPU 7) energy-efficiency ceiling.
  *
- * MT6893 A78 Prime OPPs: ..., 1998 MHz @ 875 mV, 2141 MHz @ 900 mV,
- * 2463 MHz @ 956 mV, up to 2991 MHz @ 1118 mV.
+ * MT6893 30G26G Prime OPPs: 1998 MHz @ 875 mV, 2141 MHz @ 900 mV,
+ * 2463 MHz @ 956.25 mV, 2713 MHz @ 1000 mV, up to 3000 MHz @ 1050 mV.
  *
  * Caps schedutil target for policy7. Write 0 to disable (GT/gaming: full 3.0 GHz).
  *
- * Units: kHz. Default: 2463000 (2.463 GHz @ 956 mV — Balanced profile cap on MT6893).
+ * Units: kHz. Default: 2713000 (Balanced profile).
  */
-unsigned long sched_prime_eeff_cap_khz = 2463000;
+unsigned long sched_prime_eeff_cap_khz = 2713000;
 EXPORT_SYMBOL(sched_prime_eeff_cap_khz);
 
 /*
@@ -59,8 +59,8 @@ EXPORT_SYMBOL(sched_little_eeff_cap_khz);
 
 /*
  * Mid cluster (A78, CPUs 4-6, policy4) frequency ceiling.
- * 2354 MHz is the last OPP under 1V on MT6893; above that voltage
- * rises steeply with little throughput gain.  0 disables the cap.
+ * 2354 MHz is the highest OPP at or below 1 V on MT6893 30G26G.
+ * 0 disables the cap.
  */
 unsigned long sched_mid_eeff_cap_khz = 2354000;
 EXPORT_SYMBOL(sched_mid_eeff_cap_khz);
@@ -88,7 +88,7 @@ struct sched_profile_params {
 static const struct sched_profile_params sched_profiles[SCHED_PROFILE_MAX] = {
 	[SCHED_PROFILE_SUPER_POWERSAVING] = {
 		.little_cap_khz            = 1625000, /* opp12: 906 mV plateau end, avoids 950 mV step */
-		.mid_cap_khz               = 1855000, /* opp10: 900 mV max, mid cores typically gated */
+		.mid_cap_khz               = 1855000, /* opp10: 893.75 mV */
 		.prime_cap_khz             = 1998000, /* opp8: 875 mV floor, prevents ui jank at min */
 		.up_rate_delay_little_us   = 1000,
 		.up_rate_delay_mid_us      = 2000,
@@ -99,7 +99,7 @@ static const struct sched_profile_params sched_profiles[SCHED_PROFILE_MAX] = {
 	},
 	[SCHED_PROFILE_POWERSAVING] = {
 		.little_cap_khz            = 1625000, /* opp12: reuse 906 mV anchor from super-save */
-		.mid_cap_khz               = 1985000, /* opp11: 950 mV limit, keeps 8-core path under 1 V */
+		.mid_cap_khz               = 1985000, /* opp11: 918.75 mV */
 		.prime_cap_khz             = 2141000, /* opp9: 900 mV peak, next opp burns too much */
 		.up_rate_delay_little_us   = 1000,
 		.up_rate_delay_mid_us      = 2000,
@@ -110,8 +110,8 @@ static const struct sched_profile_params sched_profiles[SCHED_PROFILE_MAX] = {
 	},
 	[SCHED_PROFILE_BALANCED] = {
 		.little_cap_khz            = 1800000, /* opp14: last opp under 1 V, next step poor scaling */
-		.mid_cap_khz               = 2354000, /* opp13: 1 V rail ceiling for mid cluster */
-		.prime_cap_khz             = 2463000, /* opp11: 956 mV sweet spot, avoids 1.12 V stock cost */
+		.mid_cap_khz               = 2354000, /* opp13: 1000 mV */
+		.prime_cap_khz             = 2713000, /* opp13: 1000 mV */
 		.up_rate_delay_little_us   = 500,
 		.up_rate_delay_mid_us      = 1500,
 		.up_rate_delay_prime_us    = 2000,
@@ -122,7 +122,7 @@ static const struct sched_profile_params sched_profiles[SCHED_PROFILE_MAX] = {
 	[SCHED_PROFILE_GT] = {
 		.little_cap_khz            = 0, /* no cap */
 		.mid_cap_khz               = 0, /* no cap */
-		.prime_cap_khz             = 0, /* no cap */
+		.prime_cap_khz             = 0, /* no cap, opp15: 3000 MHz at 1050 mV */
 		.up_rate_delay_little_us   = 250,
 		.up_rate_delay_mid_us      = 250,
 		.up_rate_delay_prime_us    = 250,
@@ -1048,7 +1048,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, struct sugo
 		return 0;
 
 	policy = sg_policy->policy;
-	if (unlikely(!policy || !policy->cpus))
+	if (unlikely(!policy || !cpumask_available(policy->cpus)))
 		return 0;
 
 	for_each_cpu(j, policy->cpus) {

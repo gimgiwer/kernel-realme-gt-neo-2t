@@ -22,6 +22,11 @@
 - 在 gadget 拆卸期间保持 Android configfs USB 设备存活；新增 `0005-vendor-charger-real-fcc-and-cycle-count.patch` 与 `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`。
 - 当 `init.rmx3357_defaults.rc` 声明 `neocore_power_sync` 时将开机调优与模式同步移交 `/system_ext/bin/neocore-power-sync`；在 mksh `power_sync.sh` 中改用 `cat` 读取 `sched_power_profile`。
 
+### ColorOS 17 分支说明（`coloros-17`）
+- 与 `main` 不同，`arch/arm64/configs/release_rmx3357.config` 设置 `# CONFIG_DYNAMIC_DEBUG is not set`（使用 `kernel/printk/printk.c` 中的 `__dynamic_pr_debug` 空桩 `0x44b1d426`），且 `kernel/module.c` 启用严格的 `CONFIG_MODVERSIONS` CRC 校验。
+- 内置 MT6893 连接性驱动并加固 BTIF（按序列号键控的 waitq 与有界 drain），集成内置 `open_xgf` 预测器、SchedAssist `/proc/oplus_binder/ux_flag` 桥接（`0660 root:system`）、`5.10.246` `uname` 兼容（`override_release()` 与受 `neocore.coloros17_bpf` 控制的 `coloros17_bpf_service()`）、`CONFIG_BLK_CGROUP=y` 以及原厂补丁 `0004`、`0006`、`0007`、`0008`。
+- 从 `userspace/module/service.sh` 移除 `persist.sys.hans.enable` 与 `sys.hans.enable` 覆盖。
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next、BakaSU 与 SuSFS

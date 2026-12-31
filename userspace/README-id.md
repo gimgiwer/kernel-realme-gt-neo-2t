@@ -86,3 +86,8 @@ su -c neocore-modprobe algif_aead
 ### Pemasangan
 
 Flash `rmx3357-neocore-companion.zip` di KernelSU-Next Manager atau Magisk lalu reboot.
+
+> **ColorOS 17 F20:** Modul ini **opsional** di F20 dan hanya diperlukan bila Anda memuat driver USB `.ko` tambahan (`ath9k_htc`, `can_raw`, `dvb_usb_rtl28xxu`, `snd_aloop`, `g_serial`, `algif_aead`, dll.) melalui `neocore-modprobe`:
+> - `service.sh` dan `power_sync.sh` langsung keluar dan menyerahkan penyetelan boot, penghentian logger, pengaturan UFS/TCP/VM, afinitas Bluetooth, serta sinkronisasi profil ke daemon bawaan ROM `/system_ext/bin/neocore-power-sync` (`init.rmx3357_defaults.rc`).
+> - `system.prop` juga sudah tidak diperlukan di F20: `dalvik.vm.dex2oat64.enabled=true`, `dalvik.vm.dex2oat-Xms=64m`, `dalvik.vm.dex2oat-Xmx=512m` (mencegah OOM `dex2oat` 32-bit sekaligus menjaga invarian `low_4gb` RegionSpace), `heapstartsize=12m`, `heapminfree=12m`, `heapmaxfree=48m`, dan `heaptargetutilization=0.70` sudah aktif secara bawaan.
+> - F20 sengaja memakai `dalvik.vm.heapgrowthlimit=384m` dan `dalvik.vm.heapsize=512m` (sesuai `vendor.oplus.dalvik.vm.*`) demi keseimbangan RAM/LMK pada varian 8 GB dan 12 GB serta jeda GC yang lebih singkat; override `512m`/`768m` ditujukan untuk realme UI 4.0 12 GB bawaan dan tidak diperlukan di F20.

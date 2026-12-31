@@ -1,5 +1,7 @@
 # ColorOS 17 FrameBoost and async-binder ABI assessment
 
+> **Status update:** This assessment reflects commit `c5889da9c` (before SchedAssist integration). Later `coloros-17` commits added a bounded `/proc/oplus_binder/ux_flag` bridge in `drivers/android/binder.c` (see [`sched_assist_abi.md`](sched_assist_abi.md)). The FrameBoost procfs/async ioctl endpoints and `vendor.oplus.hardware.urcc.IUrcc/default` remain unimplemented.
+
 This report assesses the ColorOS 17.0.1.200 EEA F.20 userspace ABIs against the NeoCore `4.19.191+` MT6893 kernel at `c5889da9c`. The observed failures are real missing OEM interfaces. No fake procfs node, no no-op ioctl handler, and no Urcc replacement were added.
 
 ## Contents
@@ -113,7 +115,7 @@ Static inspection of `liboplus-uah-client.so` shows `AServiceManager_isDeclared`
 
 | Interface | ABI recovered | Implemented here |
 | --- | --- | --- |
-| Async Binder UX | `/proc/oplus_binder/ux_flag`, text `p tid flag`, ioctl `0x407a6900`, `{tid, flag}` | No. Matching Oplus Binder hook is absent. |
+| Async Binder UX | `/proc/oplus_binder/ux_flag`, text `p tid flag`, ioctl `0x407a6900`, `{tid, flag}` | **Superseded:** implemented later in `drivers/android/binder.c` (`0660 root:system`, `sched_assist_set_binder_ux()`); see [`sched_assist_abi.md`](sched_assist_abi.md). |
 | FrameBoost | Three procfs endpoints plus async ioctl family `0xc030fb01..08`, `0xc030de02`, `0xc044de0a`, `0xc030c030` | No. OEM driver state machine is absent and existing FPSGO/XGF already owns the real frame path. |
 | UAH/Urcc | `vendor.oplus.hardware.urcc.IUrcc/default` NDK AIDL service | No. This is a userspace HAL dependency, not a kernel lever. |
 

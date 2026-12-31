@@ -22,6 +22,11 @@
 - Menjaga perangkat USB configfs Android tetap aktif saat teardown gadget; menambahkan `0005-vendor-charger-real-fcc-and-cycle-count.patch` dan `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
 - Menyerahkan sinkronisasi profil ke daemon bawaan `/system_ext/bin/neocore-power-sync` bila dideklarasikan di `init.rmx3357_defaults.rc`; membaca `sched_power_profile` dengan `cat` di `power_sync.sh`.
 
+### Catatan cabang ColorOS 17 (`coloros-17`)
+- Berbeda dari `main`, `arch/arm64/configs/release_rmx3357.config` menyetel `# CONFIG_DYNAMIC_DEBUG is not set` (menggunakan stub MT6893 `__dynamic_pr_debug` `0x44b1d426` di `kernel/printk/printk.c`) dan `kernel/module.c` menegakkan pemeriksaan CRC `CONFIG_MODVERSIONS` secara ketat.
+- Menambahkan driver konektivitas MT6893 bawaan dengan pengerasan BTIF (waitq berbasis `seq` dan batas drain), prediktor `open_xgf` bawaan, jembatan SchedAssist `/proc/oplus_binder/ux_flag` (`0660 root:system`), kompatibilitas `uname` `5.10.246` (`override_release()` dan `coloros17_bpf_service()` di balik `neocore.coloros17_bpf`), `CONFIG_BLK_CGROUP=y`, serta patch vendor `0004`, `0006`, `0007`, `0008`.
+- Menghapus penulisan `persist.sys.hans.enable` dan `sys.hans.enable` dari `userspace/module/service.sh`.
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next, BakaSU, dan SuSFS

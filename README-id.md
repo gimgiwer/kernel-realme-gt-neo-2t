@@ -2,17 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-Kernel Linux 4.19.191 untuk **Realme GT Neo 2T** (`RMX3357` / `RE5469`) dengan chipset **MediaTek Dimensity 1200 5G** (`MT6893`), ditargetkan untuk firmware bawaan `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Rilis saat ini: `v2026.12.23`. Menyertakan KernelSU-Next v3.5.0, BakaSU, dan SuSFS v1.5.5 dalam mode SELinux Enforcing, serta dukungan kontainer bawaan untuk Droidspaces, LXC, Docker, dan Podman tanpa modul VINTF tambahan.
-
-> **Cabang: `coloros-17` (port eksperimental)**
-> Cabang ini melacak port **ColorOS 17 / Android 17** di atas `main` (`v2026.12.23`). Rilis publik `releases/latest` dibangun dari `main`, bukan cabang ini.
->
-> Perbedaan utama dari `main`:
-> - Backport kernel ColorOS 17: BPF (map/helper/ringbuf/batch-read dan BTF), kompatibilitas `uname` `5.10.246`, `close_range`, binder oneway spam ABI, `CONFIG_BLK_CGROUP=y`, serta perbaikan DAMON dan asynchronous slab reclaim.
-> - Driver konektivitas MT6893 bawaan (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) menggantikan modul `.ko` Wi-Fi/BT/GPS/FM bawaan vendor (semua 97 tabrakan `X` pada `gate.py` berasal dari simbol bawaan ini; 515/515 ekspor wajib tetap cocok).
-> - Jalur cepat `ON->DOZE` hangat untuk panel `ams643ye01` dan patch prototipe sensor notifier (`0004-vendor-sensor-notifier-prototype.patch`).
-> - Profil rilis mempertahankan `# CONFIG_DYNAMIC_DEBUG is not set` dan memakai stub MT6893 `__dynamic_pr_debug` (`0x44b1d426`) di `kernel/printk/printk.c`; `kernel/module.c` menegakkan pemeriksaan CRC `CONFIG_MODVERSIONS` secara ketat.
-> - Pemeriksaan build mencakup `check_coloros17_uapi.c`, verifikasi CRC `__dynamic_pr_debug`, dan `board_gate.py`. Skrip verifikasi offline (`verify_cgroups419.py`, `verify_vendor419.py`) berada di `scripts/ci/rmx3357_stock/`; `verify_vendor419.py` menargetkan tata letak lama 9/10 modul eksternal, dan `lpdump` membutuhkan `super.img` berformat raw (bukan sparse).
+Kernel Linux 4.19.191 untuk **Realme GT Neo 2T** (`RMX3357` / `RE5469`) dengan chipset **MediaTek Dimensity 1200 5G** (`MT6893`). Cabang `coloros-17` ini adalah port eksperimental **ColorOS 17 / Android 17** di atas `main`; rilis publik `releases/latest` dibangun dari `main`. Menyertakan KernelSU-Next v3.5.0, BakaSU, dan SuSFS v1.5.5 dalam mode SELinux Enforcing, serta dukungan kontainer bawaan (`CONFIG_BLK_CGROUP=y`) untuk Droidspaces, LXC, Docker, dan Podman tanpa modul VINTF tambahan.
 
 [Laporkan bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Unduh collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -70,7 +60,7 @@ Buka kunci bootloader dan cadangkan `boot.img` bawaan sebelum melakukan flashing
    ```bash
    fastboot reboot
    ```
-   Pasang [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` dari dalam manajer (dokumentasi modul ada di [`userspace/README-id.md`](userspace/README-id.md)), lalu reboot sekali lagi.
+   Pasang [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), secara opsional flash `rmx3357-neocore-companion.zip` dari dalam manajer (lihat [`userspace/README-id.md`](userspace/README-id.md) mengapa modul ini opsional di ColorOS 17 F20 — hanya diperlukan untuk driver USB `.ko` tambahan via `neocore-modprobe`), lalu reboot sekali lagi.
 4. Mode aman perangkat keras — jika ada modul menyebabkan bootloop, tekan **Volume Bawah** (`KEY_VOLUMEDOWN`) tiga kali saat proses boot. Driver input (`drivers/input/input.c` → `ksu_handle_input_handle_event()` di `KernelSU-Next/kernel/runtime/ksud_integration.c`) akan mencegat urutan tersebut dan menonaktifkan pemuatan modul untuk boot itu.
 5. Rollback ke kernel bawaan:
    ```bash
@@ -152,7 +142,7 @@ Audio USB UAC1/UAC2 (`CONFIG_SND_USB_AUDIO=y`), gadget UAC2 (`CONFIG_USB_CONFIGF
 
 #### Invarian KABI, eBPF, dan diagnostik
 
-`build_kernel.sh` memeriksa invarian tata letak `pahole` (`net_device.dev_addr == 752`, `task_struct.thread == 3168`, `vfsmount == 64`, `sk_buff == 248`, `tcp_sock == 2248`, `inet_connection_sock == 1440`) dan simbol kuat `T oplus_touch_set_high_frame_rate`. `kernel/module.c` menandai `TAINT_FORCED_MODULE` pada ketidakcocokan CRC untuk blob vendor tertutup, `wmt_build_in_adapter.c` mengekspor `conn_dbg_add_log` bagi `wlan_drv_gen4m`, dan `security/selinux/include/objsec.h` melindungi `selinux_inode()`/`selinux_cred()` dari pointer NULL. Kernel mencakup AArch64 BPF JIT (`CONFIG_BPF_JIT_ALWAYS_ON=y`; `kernel.unprivileged_bpf_disabled` dibiarkan pada default kernel agar ColorOS App Freeze dapat membuka map BPF yang di-pin dari `system_server`), `kprobes`/`uprobes`, `CONFIG_PSTORE_RAM=y` (Ramoops via MediaTek `mboot_params`), `CONFIG_PRINTK_TIME=y`, dan `CONFIG_DYNAMIC_DEBUG=y` (dipertahankan di profil `release` dan `development` karena modul `.ko` vendor mengimpor `__dynamic_pr_debug`). Konsol serial dan USB (`CONFIG_USB_SERIAL_CONSOLE`, `CONFIG_U_SERIAL_CONSOLE`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_PRINTK_MTK_UART_CONSOLE`) diaktifkan hanya pada build `development` dan dinonaktifkan pada `release` (`arch/arm64/configs/release_rmx3357.config`).
+`build_kernel.sh` memeriksa invarian tata letak `pahole` (`net_device.dev_addr == 752`, `task_struct.thread == 3168`, `vfsmount == 64`, `sk_buff == 248`, `tcp_sock == 2248`, `inet_connection_sock == 1440`) dan simbol kuat `T oplus_touch_set_high_frame_rate`. `kernel/module.c` menegakkan pemeriksaan CRC `CONFIG_MODVERSIONS` secara ketat (menolak ketidakcocokan alih-alih `TAINT_FORCED_MODULE`), `wmt_build_in_adapter.c` mengekspor `conn_dbg_add_log` bagi `wlan_drv_gen4m`, dan `security/selinux/include/objsec.h` melindungi `selinux_inode()`/`selinux_cred()` dari pointer NULL. Driver konektivitas MT6893 dibangun built-in (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) menggantikan modul `.ko` Wi-Fi/BT/GPS/FM bawaan, dan `0004-vendor-sensor-notifier-prototype.patch` menyesuaikan prototipe sensor notifier. Kompatibilitas ColorOS 17 mencakup pembaruan BPF (map/helper/ringbuf/batch-read, BTF), `uname` `5.10.246` di balik `neocore.coloros17_bpf`, binder oneway spam ABI, serta jembatan `/proc/oplus_binder/ux_flag` (`tools/testing/neocore/sched_assist_abi.md`). Kernel mencakup AArch64 BPF JIT (`CONFIG_BPF_JIT_ALWAYS_ON=y`; `kernel.unprivileged_bpf_disabled` dibiarkan pada default kernel agar ColorOS App Freeze dapat membuka map BPF yang di-pin dari `system_server`), `kprobes`/`uprobes`, `CONFIG_PSTORE_RAM=y` (Ramoops via MediaTek `mboot_params`), dan `CONFIG_PRINTK_TIME=y`; `release_rmx3357.config` menyetel `# CONFIG_DYNAMIC_DEBUG is not set` dengan stub MT6893 `__dynamic_pr_debug` (`0x44b1d426`) di `kernel/printk/printk.c`. Konsol serial dan USB (`CONFIG_USB_SERIAL_CONSOLE`, `CONFIG_U_SERIAL_CONSOLE`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_PRINTK_MTK_UART_CONSOLE`) diaktifkan hanya pada build `development` dan dinonaktifkan pada `release` (`arch/arm64/configs/release_rmx3357.config`).
 
 ### Laporan bug dan diagnostik
 
@@ -184,7 +174,7 @@ export CLANG_PATH=/path/to/clang-r416183b/bin
 ./scripts/build/build_kernel.sh
 ```
 
-`scripts/build/build_kernel.sh` (symlink di `tools/build_kernel.sh`) memverifikasi SHA-256 `scripts/build/boot-rmx3357-stock-500.img` dan `scripts/build/magiskboot`, menerapkan patch vendor, lalu menggabungkan `stock.config` dengan `custom_rmx3357.config`. Build `release` juga menerapkan dan memverifikasi `release_rmx3357.config`. Skrip mengompilasi `Image.gz` dan modul, memeriksa KABI serta simbol layar sentuh, mengemas arsip modul, dan menulis image boot beserta `SHA256SUMS.txt` ke `OUT_DIR`.
+`scripts/build/build_kernel.sh` (symlink di `tools/build_kernel.sh`) memverifikasi SHA-256 `scripts/build/boot-rmx3357-stock-500.img` dan `scripts/build/magiskboot`, menerapkan patch vendor, lalu menggabungkan `stock.config` dengan `custom_rmx3357.config`. Build `release` juga menerapkan dan memverifikasi `release_rmx3357.config`. Skrip mengompilasi `Image.gz` dan modul, menjalankan `check_coloros17_uapi.c`, memeriksa KABI, simbol layar sentuh, CRC `__dynamic_pr_debug`, serta `board_gate.py`, mengemas arsip modul, dan menulis image boot beserta `SHA256SUMS.txt` ke `OUT_DIR`. Verifikator offline (`verify_cgroups419.py`, `verify_vendor419.py`) berada di `scripts/ci/rmx3357_stock/`; `verify_vendor419.py` menargetkan tata letak lama 9/10 modul dan `lpdump` membutuhkan `super.img` raw (bukan sparse).
 
 GitHub Actions (`.github/workflows/ci.yml`) menjalankan `detect-changes`, `python-tests` (gate, skrip pendamping, dan `diagnostics/test_collect.py`), `build-kernel` untuk profil `release` dan `development` beserta verifikasi ekspor dan paket lewat `scripts/ci/rmx3357_stock/gate.py` di setiap build, `build-companion` (`bash -n` dan `shellcheck -s sh` serta penyertaan `rmx3357-neocore-modules.tar.gz` ke `rmx3357-neocore-companion.zip`), dan `publish` pada tag `v*`.
 
@@ -199,6 +189,7 @@ Realme memberi label basis kernel publik sebagai OS 13.0.0. NeoCore mengadaptasi
 - [SuSFS](https://gitlab.com/simonpunk/susfs4ksu)
 - [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount)
 - [NeoZygisk](https://github.com/JingMatrix/NeoZygisk)
+- [xCaptaiN09 / android_kernel_oplus_mt6893](https://github.com/xCaptaiN09/android_kernel_oplus_mt6893/tree/KSUN-RUI-susfs-manual-hook-mglru) — referensi ColorOS 17 / MT6893 (`uname` `5.10.246`, kompatibilitas BPF dan Binder)
 
 ### Lisensi
 

@@ -86,3 +86,8 @@ su -c neocore-modprobe algif_aead
 ### Установка
 
 Прошейте `rmx3357-neocore-companion.zip` через KernelSU-Next Manager или Magisk и перезагрузите смартфон.
+
+> **ColorOS 17 F20:** На F20 этот модуль **опционален** и нужен только тем, кто загружает дополнительные `=m` USB-модули `.ko` (`ath9k_htc`, `can_raw`, `dvb_usb_rtl28xxu`, `snd_aloop`, `g_serial`, `algif_aead` и др.) через `neocore-modprobe`:
+> - `service.sh` и `power_sync.sh` сразу завершаются и отдают стартовый тюн, остановку логгеров, параметры UFS/TCP/VM, привязку Bluetooth и синхронизацию профилей встроенному в прошивку демону `/system_ext/bin/neocore-power-sync` (`init.rmx3357_defaults.rc`).
+> - `system.prop` на F20 тоже не требуется: `dalvik.vm.dex2oat64.enabled=true`, `dalvik.vm.dex2oat-Xms=64m`, `dalvik.vm.dex2oat-Xmx=512m` (устраняют OOM 32-битного `dex2oat` с соблюдением инварианта `low_4gb` для RegionSpace), `heapstartsize=12m`, `heapminfree=12m`, `heapmaxfree=48m` и `heaptargetutilization=0.70` уже активны нативно.
+> - В F20 намеренно заданы `dalvik.vm.heapgrowthlimit=384m` и `dalvik.vm.heapsize=512m` (совпадают с `vendor.oplus.dalvik.vm.*`) ради баланса RAM/LMK на версиях 8 и 12 ГБ и более коротких GC-пауз; значения `512m`/`768m` из компаньона рассчитаны на стоковую 12 ГБ realme UI 4.0 и на F20 не нужны.

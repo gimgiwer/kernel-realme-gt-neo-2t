@@ -22,6 +22,11 @@
 - Keep Android configfs USB devices alive through gadget teardown; add `0005-vendor-charger-real-fcc-and-cycle-count.patch` and `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
 - Hand boot tuning and profile sync to `/system_ext/bin/neocore-power-sync` when declared in `init.rmx3357_defaults.rc`; read `sched_power_profile` with `cat` in mksh `power_sync.sh`.
 
+### ColorOS 17 branch notes (`coloros-17`)
+- Unlike `main`, `arch/arm64/configs/release_rmx3357.config` sets `# CONFIG_DYNAMIC_DEBUG is not set` (using the MT6893 `__dynamic_pr_debug` stub `0x44b1d426` in `kernel/printk/printk.c`) and `kernel/module.c` enforces strict `CONFIG_MODVERSIONS` CRC checks.
+- Adds built-in MT6893 connectivity drivers with BTIF seq-keyed waitq/drain hardening, built-in `open_xgf` FPSGO predictor, `/proc/oplus_binder/ux_flag` SchedAssist bridge (`0660 root:system`), `5.10.246` `uname` compatibility (`override_release()` and `neocore.coloros17_bpf`-gated `coloros17_bpf_service()`), `CONFIG_BLK_CGROUP=y`, and vendor patches `0004`, `0006`, `0007`, `0008`.
+- Drops `persist.sys.hans.enable`/`sys.hans.enable` overrides from `userspace/module/service.sh`.
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next, BakaSU, and SuSFS

@@ -2,17 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`), targeting stock firmware `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Current release: `v2026.12.23`. It includes KernelSU-Next v3.5.0, BakaSU, and SuSFS v1.5.5 in SELinux Enforcing mode, plus native container support for Droidspaces, LXC, Docker, and Podman without extra VINTF modules.
-
-> **Branch: `coloros-17` (experimental port)**
-> This branch tracks the **ColorOS 17 / Android 17** port on top of `main` (`v2026.12.23`). Published `releases/latest` builds come from `main`, not this branch.
->
-> Key differences from `main`:
-> - ColorOS 17 kernel backports: BPF map/helper/ringbuf/batch-read and BTF updates, `5.10.246` `uname` compatibility, binder oneway spam ABI, `CONFIG_BLK_CGROUP=y`, and ColorOS vendor ABI compatibility. Common `close_range`, DAMON, and async slab reclaim fixes are kept in `main`.
-> - Built-in MT6893 connectivity drivers (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) instead of loading stock Wi-Fi/BT/GPS/FM `.ko` modules (all 97 `X` peer collisions reported by stock `gate.py` are these built-in symbols; 515/515 required exports still match).
-> - ColorOS-specific sensor notifier prototype patch (`0004-vendor-sensor-notifier-prototype.patch`). The common `ams643ye01` panel warm `ON->DOZE` fast path is kept in `main`.
-> - Release profile keeps `# CONFIG_DYNAMIC_DEBUG is not set` and uses the MT6893 `__dynamic_pr_debug` stub (`0x44b1d426`) in `kernel/printk/printk.c`; `kernel/module.c` enforces strict `CONFIG_MODVERSIONS` CRC checks.
-> - Build checks include `check_coloros17_uapi.c`, `__dynamic_pr_debug` CRC verification, and `board_gate.py`. Additional offline verifiers (`verify_cgroups419.py`, `verify_vendor419.py`) live under `scripts/ci/rmx3357_stock/`. Note that `verify_vendor419.py` targets the older non-built-in 9/10-module layout and `super.img` must be raw (not sparse) for `lpdump`.
+Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`). This branch (`coloros-17`) is the experimental **ColorOS 17 / Android 17** port built on top of `main`; published `releases/latest` builds come from `main`. It includes KernelSU-Next v3.5.0, BakaSU, and SuSFS v1.5.5 in SELinux Enforcing mode, plus native container support (`CONFIG_BLK_CGROUP=y`) for Droidspaces, LXC, Docker, and Podman without extra VINTF modules.
 
 [Report a bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Download collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -70,7 +60,7 @@ Unlock the bootloader and back up your stock `boot.img` before flashing.
    ```bash
    fastboot reboot
    ```
-   Install [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` inside the manager (module documentation in [`userspace/README.md`](userspace/README.md)), and reboot once more.
+   Install [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), optionally flash `rmx3357-neocore-companion.zip` inside the manager (see [`userspace/README.md`](userspace/README.md) for why it is optional on ColorOS 17 F20 — only needed if you use extra `=m` USB `.ko` drivers via `neocore-modprobe`), and reboot once more.
 4. Hardware safe mode — if a module causes a bootloop, press **Volume Down** (`KEY_VOLUMEDOWN`) three times during startup. The input driver (`drivers/input/input.c` → `ksu_handle_input_handle_event()` in `KernelSU-Next/kernel/runtime/ksud_integration.c`) intercepts the sequence and disables module loading for that boot.
 5. Rollback to stock:
    ```bash
@@ -152,7 +142,7 @@ UAC1/UAC2 USB audio (`CONFIG_SND_USB_AUDIO=y`), UAC2 gadget (`CONFIG_USB_CONFIGF
 
 #### KABI invariants, eBPF, and diagnostics
 
-`build_kernel.sh` checks `pahole` layout invariants (`net_device.dev_addr == 752`, `task_struct.thread == 3168`, `vfsmount == 64`, `sk_buff == 248`, `tcp_sock == 2248`, `inet_connection_sock == 1440`) and strong `T oplus_touch_set_high_frame_rate` linkage. `kernel/module.c` sets `TAINT_FORCED_MODULE` on CRC mismatches for closed vendor blobs, `wmt_build_in_adapter.c` exports `conn_dbg_add_log` for `wlan_drv_gen4m`, and `security/selinux/include/objsec.h` guards `selinux_inode()`/`selinux_cred()` against NULL pointers. The kernel includes AArch64 BPF JIT (`CONFIG_BPF_JIT_ALWAYS_ON=y`; `kernel.unprivileged_bpf_disabled` is left at the kernel default so ColorOS App Freeze can open pinned BPF maps from `system_server`), `kprobes`/`uprobes`, `CONFIG_PSTORE_RAM=y` (Ramoops via MediaTek `mboot_params`), `CONFIG_PRINTK_TIME=y`, and `CONFIG_DYNAMIC_DEBUG=y` (kept enabled in both `release` and `development` profiles because prebuilt vendor `.ko` modules import `__dynamic_pr_debug`). Serial and USB consoles (`CONFIG_USB_SERIAL_CONSOLE`, `CONFIG_U_SERIAL_CONSOLE`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_PRINTK_MTK_UART_CONSOLE`) are enabled in `development` builds and disabled in `release` (`arch/arm64/configs/release_rmx3357.config`).
+`build_kernel.sh` checks `pahole` layout invariants (`net_device.dev_addr == 752`, `task_struct.thread == 3168`, `vfsmount == 64`, `sk_buff == 248`, `tcp_sock == 2248`, `inet_connection_sock == 1440`) and strong `T oplus_touch_set_high_frame_rate` linkage. `kernel/module.c` enforces strict `CONFIG_MODVERSIONS` CRC checks (rejecting mismatches instead of tainting with `TAINT_FORCED_MODULE`), `wmt_build_in_adapter.c` exports `conn_dbg_add_log` for `wlan_drv_gen4m`, and `security/selinux/include/objsec.h` guards `selinux_inode()`/`selinux_cred()` against NULL pointers. MT6893 connectivity drivers are built in (`CONFIG_WLAN_DRV_BUILD_IN=y`, `CONFIG_MODULE_FORCE_LOAD=y`) instead of loading stock Wi-Fi/BT/GPS/FM `.ko` modules, and `0004-vendor-sensor-notifier-prototype.patch` adjusts the sensor notifier prototype. ColorOS 17 compatibility includes BPF map/helper/ringbuf/batch-read and BTF updates, `neocore.coloros17_bpf`-gated `5.10.246` `uname` reporting, binder oneway spam ABI, and the `/proc/oplus_binder/ux_flag` bridge (`tools/testing/neocore/sched_assist_abi.md`). The kernel includes AArch64 BPF JIT (`CONFIG_BPF_JIT_ALWAYS_ON=y`; `kernel.unprivileged_bpf_disabled` is left at the kernel default so ColorOS App Freeze can open pinned BPF maps from `system_server`), `kprobes`/`uprobes`, `CONFIG_PSTORE_RAM=y` (Ramoops via MediaTek `mboot_params`), and `CONFIG_PRINTK_TIME=y`; `release_rmx3357.config` sets `# CONFIG_DYNAMIC_DEBUG is not set`, relying on the MT6893 `__dynamic_pr_debug` stub (`0x44b1d426`) in `kernel/printk/printk.c`. Serial and USB consoles (`CONFIG_USB_SERIAL_CONSOLE`, `CONFIG_U_SERIAL_CONSOLE`, `CONFIG_SERIAL_8250_CONSOLE`, `CONFIG_PRINTK_MTK_UART_CONSOLE`) are enabled in `development` builds and disabled in `release` (`arch/arm64/configs/release_rmx3357.config`).
 
 ### Bug reports and diagnostics
 
@@ -184,7 +174,7 @@ export CLANG_PATH=/path/to/clang-r416183b/bin
 ./scripts/build/build_kernel.sh
 ```
 
-`scripts/build/build_kernel.sh` (symlinked at `tools/build_kernel.sh`) verifies the SHA-256 digests of `scripts/build/boot-rmx3357-stock-500.img` and `scripts/build/magiskboot`, applies the vendor patches, and merges `stock.config` with `custom_rmx3357.config`. Release builds also apply and verify `release_rmx3357.config`. The script builds `Image.gz` and the modules, checks KABI and touchpanel linkage, packs the modules tarball, and writes the boot images and `SHA256SUMS.txt` to `OUT_DIR`.
+`scripts/build/build_kernel.sh` (symlinked at `tools/build_kernel.sh`) verifies the SHA-256 digests of `scripts/build/boot-rmx3357-stock-500.img` and `scripts/build/magiskboot`, applies the vendor patches, and merges `stock.config` with `custom_rmx3357.config`. Release builds also apply and verify `release_rmx3357.config`. The script builds `Image.gz` and the modules, runs `check_coloros17_uapi.c`, checks KABI, touchpanel linkage, `__dynamic_pr_debug` CRC, and `board_gate.py`, packs the modules tarball, and writes the boot images and `SHA256SUMS.txt` to `OUT_DIR`. Offline verifiers (`verify_cgroups419.py`, `verify_vendor419.py`) live under `scripts/ci/rmx3357_stock/`; `verify_vendor419.py` targets the older 9/10-module layout and `lpdump` expects raw (non-sparse) `super.img`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `detect-changes`, `python-tests` (stock gate, companion scripts, and `diagnostics/test_collect.py`), `build-kernel` for both `release` and `development` profiles with `scripts/ci/rmx3357_stock/gate.py` export and packaging verification on every build, `build-companion` (`bash -n` and `shellcheck -s sh` checks plus bundling `rmx3357-neocore-modules.tar.gz` into `rmx3357-neocore-companion.zip`), and `publish` on `v*` tags.
 
@@ -199,6 +189,7 @@ Realme labels the public kernel base OS 13.0.0. NeoCore adapts that base to `RMX
 - [SuSFS](https://gitlab.com/simonpunk/susfs4ksu)
 - [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount)
 - [NeoZygisk](https://github.com/JingMatrix/NeoZygisk)
+- [xCaptaiN09 / android_kernel_oplus_mt6893](https://github.com/xCaptaiN09/android_kernel_oplus_mt6893/tree/KSUN-RUI-susfs-manual-hook-mglru) — ColorOS 17 / MT6893 reference (`uname` `5.10.246`, BPF, and Binder compatibility)
 
 ### Licensing
 

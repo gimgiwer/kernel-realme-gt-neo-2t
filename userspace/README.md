@@ -86,3 +86,8 @@ su -c neocore-modprobe algif_aead
 ### Installation
 
 Flash `rmx3357-neocore-companion.zip` in KernelSU-Next Manager or Magisk and reboot.
+
+> **ColorOS 17 F20:** This module is **optional** on F20 and only needed if you load extra `=m` USB `.ko` drivers (`ath9k_htc`, `can_raw`, `dvb_usb_rtl28xxu`, `snd_aloop`, `g_serial`, `algif_aead`, etc.) with `neocore-modprobe`:
+> - `service.sh` and `power_sync.sh` exit immediately and delegate boot tuning, logger cleanup, UFS/TCP/VM settings, Bluetooth affinity, and power-profile sync to the ROM's built-in `/system_ext/bin/neocore-power-sync` daemon (`init.rmx3357_defaults.rc`).
+> - `system.prop` is also superseded on F20: `dalvik.vm.dex2oat64.enabled=true`, `dalvik.vm.dex2oat-Xms=64m`, `dalvik.vm.dex2oat-Xmx=512m` (preventing 32-bit `dex2oat` OOM while keeping the `low_4gb` RegionSpace invariant), `heapstartsize=12m`, `heapminfree=12m`, `heapmaxfree=48m`, and `heaptargetutilization=0.70` are already active natively.
+> - F20 intentionally uses `dalvik.vm.heapgrowthlimit=384m` and `dalvik.vm.heapsize=512m` (matching `vendor.oplus.dalvik.vm.*`) for RAM/LMK balance across 8 GB and 12 GB variants and shorter GC pauses; the companion's `512m`/`768m` overrides are meant for stock 12 GB realme UI 4.0 and are not needed on F20.

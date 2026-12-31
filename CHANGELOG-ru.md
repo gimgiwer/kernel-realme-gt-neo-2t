@@ -22,6 +22,11 @@
 - Сохранена живучесть Android configfs USB-устройств при отключении gadget; добавлены патчи `0005-vendor-charger-real-fcc-and-cycle-count.patch` и `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
 - Передана синхронизация профилей встроенному демону `/system_ext/bin/neocore-power-sync` при его объявлении в `init.rmx3357_defaults.rc`; чтение `sched_power_profile` в `power_sync.sh` переведено на `cat` для mksh.
 
+### Отличия ветки ColorOS 17 (`coloros-17`)
+- В отличие от `main`, в `arch/arm64/configs/release_rmx3357.config` задано `# CONFIG_DYNAMIC_DEBUG is not set` (используется заглушка `__dynamic_pr_debug` `0x44b1d426` в `kernel/printk/printk.c`), а `kernel/module.c` выполняет строгую проверку CRC (`CONFIG_MODVERSIONS`).
+- Встроены драйверы связи MT6893 с усилением BTIF (очередь ожидания по `seq` и ограниченный drain), встроенный предиктор `open_xgf` для FPSGO, мост SchedAssist `/proc/oplus_binder/ux_flag` (`0660 root:system`), совместимость `uname` `5.10.246` (`override_release()` и `coloros17_bpf_service()` под флагом `neocore.coloros17_bpf`), `CONFIG_BLK_CGROUP=y` и вендорные патчи `0004`, `0006`, `0007`, `0008`.
+- Из `userspace/module/service.sh` убраны записи `persist.sys.hans.enable` и `sys.hans.enable`.
+
 ## [v2026.12.23] - 23.12.2026
 
 ### KernelSU-Next, BakaSU и SuSFS

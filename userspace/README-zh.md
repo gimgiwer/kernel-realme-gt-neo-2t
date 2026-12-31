@@ -86,3 +86,8 @@ su -c neocore-modprobe algif_aead
 ### 安装
 
 在 KernelSU-Next Manager 或 Magisk 中刷入 `rmx3357-neocore-companion.zip` 并重启手机。
+
+> **ColorOS 17 F20：** 该模块在 F20 上为**可选**，仅在需要通过 `neocore-modprobe` 加载额外 `=m` USB `.ko` 驱动（如 `ath9k_htc`、`can_raw`、`dvb_usb_rtl28xxu`、`snd_aloop`、`g_serial`、`algif_aead` 等）时使用：
+> - `service.sh` 与 `power_sync.sh` 启动后会直接退出，将开机调优、日志清理、UFS/TCP/VM 参数、蓝牙绑核与电源模式同步移交 ROM 内置的 `/system_ext/bin/neocore-power-sync` 守护进程（`init.rmx3357_defaults.rc`）。
+> - `system.prop` 在 F20 上同样已被覆盖：`dalvik.vm.dex2oat64.enabled=true`、`dalvik.vm.dex2oat-Xms=64m`、`dalvik.vm.dex2oat-Xmx=512m`（避免 32 位 `dex2oat` OOM 并满足 RegionSpace 的 `low_4gb` 约束）、`heapstartsize=12m`、`heapminfree=12m`、`heapmaxfree=48m` 以及 `heaptargetutilization=0.70` 均已原生生效。
+> - F20 有意采用 `dalvik.vm.heapgrowthlimit=384m` 与 `dalvik.vm.heapsize=512m`（与 `vendor.oplus.dalvik.vm.*` 一致），以兼顾 8 GB 与 12 GB 机型的 RAM/LMK 平衡并缩短 GC 停顿；配套模块中的 `512m`/`768m` 面向原厂 12 GB realme UI 4.0，F20 无需使用。

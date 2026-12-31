@@ -489,7 +489,7 @@ xgf_check_specific_pid()    -> 0
 
 With those stubs, a donor plugin could satisfy symbol resolution while receiving incomplete process and display context. The module's target-FPS path could take an early failure path or produce an invalid target context.
 
-### Current `codex/fpsgo-open`
+### Current in-tree implementation (integrated into `coloros-17` from `codex/fpsgo-open`)
 
 The branch adds `open_xgf.c` through `obj-y` and binds the existing pointers during `init_xgf()`:
 
@@ -643,21 +643,21 @@ tools/testing/neocore/fpsgo-open-xgf.md
 
 ## 19. Complete byte-level appendix
 
-The report now has machine-generated artifacts for the complete file. These artifacts are derived from the reference copy whose SHA-256 is recorded in section 1.
+The report originally produced machine-generated local artifacts for the complete file (derived from the reference copy whose SHA-256 is recorded in section 1). These large dump files are not tracked in Git.
 
 | Artifact | Coverage |
 |---|---|
-| [`fpsgo-byte-level-map.md`](fpsgo-byte-level-map.md) | Every ELF section, file offset, size, flags, section hash, symbol range, and executable coverage |
-| [`fpsgo-byte-level-disassembly.txt`](fpsgo-byte-level-disassembly.txt) | Complete AArch64 disassembly of `.text`, `.init.text`, and `.exit.text`, including relocation annotations |
-| [`fpsgo-byte-level-hexdump.txt`](fpsgo-byte-level-hexdump.txt) | Raw hex and ASCII dump of all 63,566 file bytes |
-| [`fpsgo-byte-level-elf-report.txt`](fpsgo-byte-level-elf-report.txt) | ELF header, full section table, full symbol table, full relocation table, and `__versions` hex |
-| [`fpsgo-byte-level-relocations.txt`](fpsgo-byte-level-relocations.txt) | Complete `readelf -rW` relocation listing |
-| [`fpsgo-byte-level-versions.txt`](fpsgo-byte-level-versions.txt) | Complete `__versions` section dump |
-| [`fpsgo-byte-level-strings.txt`](fpsgo-byte-level-strings.txt) | All printable strings with file offsets |
-| [`fpsgo-byte-level-symbols.txt`](fpsgo-byte-level-symbols.txt) | Complete `nm -a -S --size-sort` symbol listing |
-| [`fpsgo-byte-level-cfg.md`](fpsgo-byte-level-cfg.md) | Static per-function instruction, call, branch, and return counts |
-| [`fpsgo-byte-level-instruction-map.tsv`](fpsgo-byte-level-instruction-map.tsv) | One row for every executable instruction with offset, raw bytes, mnemonic, operands, branch target, and overlapping relocations |
-| [`fpsgo-ghidra-decompilation.c.txt`](fpsgo-ghidra-decompilation.c.txt) | Ghidra AArch64 decompiler output for 46 discovered functions |
+| `fpsgo-byte-level-map.md` | Every ELF section, file offset, size, flags, section hash, symbol range, and executable coverage |
+| `fpsgo-byte-level-disassembly.txt` | Complete AArch64 disassembly of `.text`, `.init.text`, and `.exit.text`, including relocation annotations |
+| `fpsgo-byte-level-hexdump.txt` | Raw hex and ASCII dump of all 63,566 file bytes |
+| `fpsgo-byte-level-elf-report.txt` | ELF header, full section table, full symbol table, full relocation table, and `__versions` hex |
+| `fpsgo-byte-level-relocations.txt` | Complete `readelf -rW` relocation listing |
+| `fpsgo-byte-level-versions.txt` | Complete `__versions` section dump |
+| `fpsgo-byte-level-strings.txt` | All printable strings with file offsets |
+| `fpsgo-byte-level-symbols.txt` | Complete `nm -a -S --size-sort` symbol listing |
+| `fpsgo-byte-level-cfg.md` | Static per-function instruction, call, branch, and return counts |
+| `fpsgo-byte-level-instruction-map.tsv` | One row for every executable instruction with offset, raw bytes, mnemonic, operands, branch target, and overlapping relocations |
+| `fpsgo-ghidra-decompilation.c.txt` | Ghidra AArch64 decompiler output for 46 discovered functions |
 
 The complete executable ranges contain 7,280 fixed-width AArch64 instruction slots:
 

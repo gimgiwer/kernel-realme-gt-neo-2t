@@ -185,7 +185,8 @@ ZSTD_compressionParameters ZSTD_adjustCParams(ZSTD_compressionParameters cPar, u
 	/* resize params, to use less memory when necessary */
 	{
 		U32 const minSrcSize = (srcSize == 0) ? 500 : 0;
-		U64 const rSize = srcSize + dictSize + minSrcSize;
+		/* highbit32(rSize - 1) requires a nonzero argument. */
+		U64 const rSize = MAX(2, srcSize + dictSize + minSrcSize);
 		if (rSize < ((U64)1 << ZSTD_WINDOWLOG_MAX)) {
 			U32 const srcLog = MAX(ZSTD_HASHLOG_MIN, ZSTD_highbit32((U32)(rSize)-1) + 1);
 			if (cPar.windowLog > srcLog)
@@ -2505,7 +2506,11 @@ static size_t ZSTD_compressContinue_internal(ZSTD_CCtx *cctx, void *dst, size_t 
 	}
 
 	/* Check if blocks follow each other */
-	if (src != cctx->nextSrc) {
+	if (!cctx->nextSrc) {
+		/* The first block has no previous address to rebase. */
+		cctx->base = ip;
+		cctx->nextToUpdate = 0;
+	} else if (src != cctx->nextSrc) {
 		/* not contiguous */
 		ptrdiff_t const delta = cctx->nextSrc - ip;
 		cctx->lowLimit = cctx->dictLimit;
@@ -2518,7 +2523,9 @@ static size_t ZSTD_compressContinue_internal(ZSTD_CCtx *cctx, void *dst, size_t 
 	}
 
 	/* if input and dictionary overlap : reduce dictionary (area presumed modified by input) */
-	if ((ip + srcSize > cctx->dictBase + cctx->lowLimit) & (ip < cctx->dictBase + cctx->dictLimit)) {
+	if (cctx->lowLimit < cctx->dictLimit &&
+	    ip + srcSize > cctx->dictBase + cctx->lowLimit &&
+	    ip < cctx->dictBase + cctx->dictLimit) {
 		ptrdiff_t const highInputIdx = (ip + srcSize) - cctx->dictBase;
 		U32 const lowLimitMax = (highInputIdx > (ptrdiff_t)cctx->dictLimit) ? cctx->dictLimit : (U32)highInputIdx;
 		cctx->lowLimit = lowLimitMax;
@@ -2561,9 +2568,15 @@ static size_t ZSTD_loadDictionaryContent(ZSTD_CCtx *zc, const void *src, size_t 
 
 	/* input becomes curr prefix */
 	zc->lowLimit = zc->dictLimit;
-	zc->dictLimit = (U32)(zc->nextSrc - zc->base);
-	zc->dictBase = zc->base;
-	zc->base += ip - zc->nextSrc;
+	if (!zc->nextSrc) {
+		zc->dictLimit = 0;
+		zc->dictBase = NULL;
+		zc->base = ip;
+	} else {
+		zc->dictLimit = (U32)(zc->nextSrc - zc->base);
+		zc->dictBase = zc->base;
+		zc->base += ip - zc->nextSrc;
+	}
 	zc->nextToUpdate = zc->dictLimit;
 	zc->loadedDictEnd = zc->forceWindow ? 0 : (U32)(iend - zc->base);
 

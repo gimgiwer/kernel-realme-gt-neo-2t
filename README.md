@@ -91,7 +91,7 @@ On stock realme UI, MediaTek `schedutil` frequently boosts Cortex-A78 cores into
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
 | `0` | Super Power Saving | 1.625 GHz @ 906.25 mV | Offline via PPM (1.855 GHz @ 893.75 mV cap) | 1.998 GHz @ 875 mV | 1000-2000-3000 µs / 15-10-10 ms | Mid cluster gated via `mt_ppm_forcelimit_cpu_core`; 10% GPU margin (`10`/`100`); 180 Hz touch. |
 | `1` | Power Saving | 1.625 GHz @ 906.25 mV | 1.985 GHz @ 918.75 mV | 2.141 GHz @ 900 mV | 1000-2000-2500 µs / 15-10-10 ms | All 8 cores online; 10% GPU margin (`10`/`100`); 360 Hz touch. |
-| `2` | Balanced *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956.25 mV | 500-1500-2000 µs / 15-12-12 ms | Daily default; 15% GPU margin (`15`/`150`); 360 Hz touch. |
+| `2` | Balanced *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.713 GHz @ 1000 mV | 500-1500-2000 µs / 15-12-12 ms | Daily default; 15% GPU margin (`15`/`150`); 360 Hz touch. |
 | `3` | GT Mode | 2.000 GHz (uncapped) | 2.600 GHz (uncapped) | 3.000 GHz (uncapped) | 250-250-250 µs / 30-30-30 ms | No cluster caps (`0` in table); 15% GPU margin (`15`/`150`); 360 Hz touch. |
 
 Manual profile switching from a root shell:

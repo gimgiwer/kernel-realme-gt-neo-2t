@@ -91,7 +91,7 @@ Pada realme UI bawaan, `schedutil` MediaTek sering mendorong inti Cortex-A78 ke 
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
 | `0` | Super Hemat Daya | 1.625 GHz @ 906.25 mV | Offline via PPM (batas 1.855 GHz @ 893.75 mV) | 1.998 GHz @ 875 mV | 1000-2000-3000 µs / 15-10-10 ms | Cluster mid dikendalikan `mt_ppm_forcelimit_cpu_core`; margin GPU 10% (`10`/`100`); sentuh 180 Hz. |
 | `1` | Hemat Daya | 1.625 GHz @ 906.25 mV | 1.985 GHz @ 918.75 mV | 2.141 GHz @ 900 mV | 1000-2000-2500 µs / 15-10-10 ms | Seluruh 8 inti aktif; margin GPU 10% (`10`/`100`); sentuh 360 Hz. |
-| `2` | Seimbang *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956.25 mV | 500-1500-2000 µs / 15-12-12 ms | Standar harian; margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
+| `2` | Seimbang *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.713 GHz @ 1000 mV | 500-1500-2000 µs / 15-12-12 ms | Standar harian; margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
 | `3` | Mode GT | 2.000 GHz (tanpa batas) | 2.600 GHz (tanpa batas) | 3.000 GHz (tanpa batas) | 250-250-250 µs / 30-30-30 ms | Tanpa batas cluster (`0` di tabel); margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
 
 Mengganti profil secara manual dari shell root:

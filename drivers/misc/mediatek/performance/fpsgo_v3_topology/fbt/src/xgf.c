@@ -11,6 +11,7 @@
 #include <linux/vmalloc.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/sched/clock.h>
 #include <linux/cpumask.h>
 #include <linux/sched/task.h>
@@ -523,31 +524,6 @@ out:
 		put_task_struct(gtsk);
 	}
 	rcu_read_unlock();
-	return ret;
-}
-
-static inline int xgf_ull_multi_add_overflow
-	(int cmd, unsigned long long a, unsigned long long b)
-{
-	int ret = 0;
-	unsigned long long result_after_sub, div_after_multi;
-
-	if (!a || !b)
-		goto out;
-
-	if (cmd) {
-		/* check add */
-		result_after_sub = ((a+b)-b);
-		if (a != result_after_sub)
-			ret = 1;
-	} else {
-		/* check multi */
-		div_after_multi = div_s64((a*b), b);
-		if (a != div_after_multi)
-			ret = 1;
-	}
-
-out:
 	return ret;
 }
 
@@ -1116,6 +1092,10 @@ static int xgf_get_render(pid_t rpid, unsigned long long bufID,
 
 	INIT_HLIST_HEAD(&iter->sector_head);
 	INIT_HLIST_HEAD(&iter->hw_head);
+	if (!xgf_get_dep(rpid, iter, OUTER_DEPS, 1)) {
+		xgf_free(iter);
+		return -ENOMEM;
+	}
 	hlist_add_head(&iter->hlist, &xgf_renders);
 
 	if (ret)
@@ -1154,21 +1134,19 @@ static inline unsigned long long xgf_ema_cal(
 {
 	unsigned long long ret = 0;
 	unsigned long long curr_new, prev_new;
-	int xgf_ema_rest_dividend;
+	int dividend = READ_ONCE(xgf_ema_dividend);
 
 	if (!prev) {
 		ret = curr;
 		return ret;
 	}
 
-	if (xgf_ema_dividend > 9 || xgf_ema_dividend < 1)
-		xgf_ema_dividend = EMA_DIVIDEND;
+	if (dividend >= EMA_DIVISOR || dividend < 1)
+		dividend = EMA_DIVIDEND;
 
-	xgf_ema_rest_dividend = EMA_DIVISOR - xgf_ema_dividend;
-
-	curr_new = xgf_runtime_pro_rata(curr, xgf_ema_dividend, EMA_DIVISOR);
+	curr_new = xgf_runtime_pro_rata(curr, dividend, EMA_DIVISOR);
 	prev_new =
-		xgf_runtime_pro_rata(prev, xgf_ema_rest_dividend, EMA_DIVISOR);
+		xgf_runtime_pro_rata(prev, EMA_DIVISOR - dividend, EMA_DIVISOR);
 
 	if (prev_new > (ULLONG_MAX - curr_new))
 		ret = ULLONG_MAX; /* overflow */
@@ -1179,19 +1157,116 @@ static inline unsigned long long xgf_ema_cal(
 }
 
 static void xgf_add_pid2prev_dep(struct xgf_render *render, int tid);
+static int xgf_tid_overlap(int tid, int rpid, int uboost);
+
+struct xgf_runtime_snapshot {
+	int count;
+	struct {
+		pid_t pid;
+		u64 start_time;
+		u64 runtime;
+	} tasks[256];
+};
+
+static u64 xgf_runtime_delta(struct task_struct *t, pid_t pid,
+			     const struct xgf_runtime_snapshot *prev,
+			     struct xgf_runtime_snapshot *next)
+{
+	u64 runtime = READ_ONCE(t->se.sum_exec_runtime);
+	u64 start_time = READ_ONCE(t->start_time);
+	int i;
+
+	if (next->count == ARRAY_SIZE(next->tasks))
+		return 0;
+
+	i = next->count++;
+	next->tasks[i].pid = pid;
+	next->tasks[i].start_time = start_time;
+	next->tasks[i].runtime = runtime;
+
+	for (i = 0; i < prev->count; i++) {
+		if (prev->tasks[i].pid == pid &&
+		    prev->tasks[i].start_time == start_time) {
+			if (runtime < prev->tasks[i].runtime)
+				return 0;
+			return runtime - prev->tasks[i].runtime;
+		}
+	}
+	return 0;
+}
+
+static void xgf_add_sibling_deps(struct xgf_render *render,
+				 const struct xgf_runtime_snapshot *prev,
+				 struct xgf_runtime_snapshot *next)
+{
+	struct task_struct *leader, *t;
+	struct xgf_render *iter;
+	pid_t top_tids[4] = { 0 };
+	u64 top_deltas[4] = { 0 };
+	int i;
+
+	rcu_read_lock();
+	leader = find_task_by_vpid(render->parent);
+	if (leader) {
+		for_each_thread (leader, t) {
+			pid_t tid = READ_ONCE(t->pid);
+			u64 delta;
+
+			if (tid == render->render ||
+			    xgf_tid_overlap(tid, render->render, 0))
+				continue;
+
+			delta = xgf_runtime_delta(t, tid, prev, next);
+			if (delta <= NSEC_PER_MSEC)
+				continue;
+
+			for (i = 0; i < ARRAY_SIZE(top_tids); i++) {
+				if (delta > top_deltas[i]) {
+					swap(delta, top_deltas[i]);
+					swap(tid, top_tids[i]);
+				}
+			}
+		}
+	}
+	rcu_read_unlock();
+
+	iter = render;
+	hlist_for_each_entry_from (iter, hlist) {
+		if (iter->parent != render->parent)
+			continue;
+		for (i = 0; i < ARRAY_SIZE(top_tids) && top_deltas[i]; i++)
+			xgf_get_dep(top_tids[i], iter, OUTER_DEPS, 1);
+	}
+}
 
 void fpsgo_create_render_dep(void)
 {
-	struct xgf_render *render;
-	struct hlist_node *node;
+	static struct xgf_runtime_snapshot snapshots[2];
+	static int slot;
+	struct xgf_render *render, *iter;
 
 	xgf_lock(__func__);
-	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
+	snapshots[slot ^ 1].count = 0;
+	hlist_for_each_entry (render, &xgf_renders, hlist) {
+		xgf_clean_deps_list(render, OUTER_DEPS);
+		xgf_get_dep(render->render, render, OUTER_DEPS, 1);
 		if (render->parent > 0)
 			xgf_add_pid2prev_dep(render, render->parent);
 		if (render->spid > 0)
 			xgf_add_pid2prev_dep(render, render->spid);
 	}
+
+	/* All renders in a group must use the same sampling interval. */
+	hlist_for_each_entry (render, &xgf_renders, hlist) {
+		hlist_for_each_entry (iter, &xgf_renders, hlist) {
+			if (iter->parent == render->parent)
+				break;
+		}
+		if (iter == render && render->parent > 0)
+			xgf_add_sibling_deps(render, &snapshots[slot],
+					     &snapshots[slot ^ 1]);
+	}
+	slot ^= 1;
 	xgf_unlock(__func__);
 }
 
@@ -1267,6 +1342,8 @@ int uboost2xgf_get_info(int pid, unsigned long long bufID,
 	unsigned long long *timer_period, int *frame_idx)
 {
 	int ret = 0;
+	int multiplier = READ_ONCE(xgf_stddev_multi);
+	unsigned long long adjustment;
 	struct xgf_render *render_iter;
 	struct hlist_node *n;
 
@@ -1292,18 +1369,15 @@ int uboost2xgf_get_info(int pid, unsigned long long bufID,
 		fpsgo_systrace_c_xgf(render_iter->render,
 			render_iter->bufID, render_iter->u_runtime_sd, "ub_stddev");
 
-		if ((xgf_ull_multi_add_overflow(
-			0, render_iter->u_runtime_sd, xgf_stddev_multi))
-			|| (xgf_ull_multi_add_overflow(
-			1, render_iter->u_avg_runtime,
-			(xgf_stddev_multi*render_iter->u_runtime_sd)))) {
-			*timer_period = 0; /* overflow */
-		} else {
-			*timer_period =
-				render_iter->u_avg_runtime +
-				xgf_stddev_multi*render_iter->u_runtime_sd;
+		if (multiplier < 0 ||
+		    check_mul_overflow(render_iter->u_runtime_sd,
+				       (unsigned long long)multiplier,
+				       &adjustment) ||
+		    check_add_overflow(render_iter->u_avg_runtime, adjustment,
+				       timer_period))
+			*timer_period = 0;
+		else
 			ret = 1;
-		}
 	}
 
 	xgf_unlock(__func__);
@@ -1318,7 +1392,7 @@ static int xgf_tid_overlap(int tid, int rpid, int uboost)
 	struct xgf_render *render_iter;
 	struct hlist_node *n;
 
-	if (!tid || tid < 0 || uboost)
+	if (tid <= 0 || tid == rpid || uboost)
 		goto out;
 
 	hlist_for_each_entry_safe(render_iter, n, &xgf_renders, hlist) {
@@ -1349,8 +1423,8 @@ int has_xgf_dep(pid_t tid)
 	hlist_for_each_entry_safe(render_iter, n, &xgf_renders, hlist) {
 
 		/* prevent minitop release ceil at sp sub condition */
-		if (xgf_spid_sub && xgf_sp_name_id && query_tid
-			&& query_tid == render_iter->spid) {
+		if (xgf_spid_sub && READ_ONCE(xgf_sp_name_id) == 1 &&
+		    query_tid && query_tid == render_iter->spid) {
 			ret = 1;
 			break;
 		}
@@ -1733,6 +1807,18 @@ int fpsgo_fbt2xgf_get_dep_list(int pid, int count,
 	return index;
 }
 
+static void xgf_free_render(struct xgf_render *render)
+{
+	xgf_clean_deps_list(render, INNER_DEPS);
+	xgf_clean_deps_list(render, OUTER_DEPS);
+	xgf_clean_deps_list(render, PREVI_DEPS);
+	xgf_reset_render_sector(render);
+	xgf_reset_render_hw_list(render);
+	xgf_render_reset_wspid_list(render);
+	hlist_del(&render->hlist);
+	xgf_free(render);
+}
+
 void xgf_reset_renders(void)
 {
 	struct xgf_render *r_iter;
@@ -1740,58 +1826,19 @@ void xgf_reset_renders(void)
 
 	xgf_lockprove(__func__);
 
-	hlist_for_each_entry_safe(r_iter, r_tmp, &xgf_renders, hlist) {
-		xgf_clean_deps_list(r_iter, INNER_DEPS);
-		xgf_clean_deps_list(r_iter, OUTER_DEPS);
-		xgf_clean_deps_list(r_iter, PREVI_DEPS);
-		xgf_reset_render_sector(r_iter);
-		xgf_reset_render_hw_list(r_iter);
-		hlist_del(&r_iter->hlist);
-		xgf_free(r_iter);
-	}
 	xgf_reset_wspid_list();
+	hlist_for_each_entry_safe (r_iter, r_tmp, &xgf_renders, hlist)
+		xgf_free_render(r_iter);
 	xgf_clean_hw_events();
 }
 
 void xgf_recycle_render(pid_t rpid, unsigned long long bufID)
 {
 	struct xgf_render *render;
-	struct hlist_node *node;
 
 	xgf_lock(__func__);
-	hlist_for_each_entry_safe(render, node, &xgf_renders, hlist) {
-		if (render->render != rpid || render->bufID != bufID)
-			continue;
-		xgf_clean_deps_list(render, INNER_DEPS);
-		xgf_clean_deps_list(render, OUTER_DEPS);
-		xgf_clean_deps_list(render, PREVI_DEPS);
-		xgf_reset_render_sector(render);
-		xgf_reset_render_hw_list(render);
-		render->frame_count = 0;
-		render->prev_index = 0;
-		render->curr_index = 0;
-		render->prev_ts = 0;
-		render->curr_ts = 0;
-		render->open_sched_runtime = 0;
-		render->open_last_sample_ts = 0;
-		render->open_sample_valid = 0;
-		render->open_logical_runtime = 0;
-		render->open_render_runtime = 0;
-		render->open_logical_start_ts = 0;
-		render->open_frame_start_ts = 0;
-		render->open_timer_ts = 0;
-		render->open_prev_queue_end_ts = 0;
-		render->open_timer_pid = 0;
-		render->open_timer_flag = 0;
-		render->open_logical_valid = 0;
-		memset(render->open_target_queue_ts, 0,
-		       sizeof(render->open_target_queue_ts));
-		render->open_target_queue_count = 0;
-		render->open_target_fps = 0;
-		render->open_target_state = 0;
-		render->open_target_stable_count = 0;
-		render->open_target_change_count = 0;
-	}
+	if (!xgf_get_render(rpid, bufID, &render, 0, 0))
+		xgf_free_render(render);
 	xgf_unlock(__func__);
 }
 EXPORT_SYMBOL(xgf_recycle_render);
@@ -1880,13 +1927,15 @@ void fpsgo_ctrl2xgf_switch_xgf(int val)
 void fpsgo_fstb2xgf_do_recycle(int fstb_active)
 {
 	unsigned long long now_ts = xgf_get_time();
-	long long diff, check_period, recycle_period;
+	long long diff, check_period;
+	int dep_frames;
+	struct xgf_render *render;
+	struct hlist_node *node;
 	struct xgf_hw_event *hw_iter;
 	struct hlist_node *hw_t;
 
 	/* over 1 seconds since last check2recycle */
 	check_period = NSEC_PER_SEC;
-	recycle_period = NSEC_PER_SEC >> 1;
 	diff = (long long)now_ts - (long long)last_check2recycle_ts;
 
 	xgf_trace("xgf_do_recycle now:%llu last_check:%llu fstb_act:%d",
@@ -1899,17 +1948,25 @@ void fpsgo_fstb2xgf_do_recycle(int fstb_active)
 		goto out;
 	}
 
-	if (xgf_prev_dep_frames != xgf_dep_frames) {
-		if (xgf_dep_frames < XGF_DEP_FRAMES_MIN
-			|| xgf_dep_frames > XGF_DEP_FRAMES_MAX)
-			xgf_dep_frames = XGF_DEP_FRAMES_MIN;
-		xgf_prev_dep_frames = xgf_dep_frames;
+	/* Each new render uses dep_frames - 1 as a divisor. */
+	dep_frames = READ_ONCE(xgf_dep_frames);
+	if (dep_frames < XGF_DEP_FRAMES_MIN || dep_frames > XGF_DEP_FRAMES_MAX)
+		dep_frames = XGF_DEP_FRAMES_MIN;
+	if (xgf_prev_dep_frames != dep_frames) {
+		xgf_prev_dep_frames = dep_frames;
 		xgf_reset_renders();
 		goto out;
 	}
 
 	if (diff < 0LL || diff < check_period)
 		goto done;
+
+	/* Match the base render timeout even while other clients stay active. */
+	hlist_for_each_entry_safe (render, node, &xgf_renders, hlist) {
+		diff = (long long)now_ts - (long long)render->queue.end_ts;
+		if (diff > check_period)
+			xgf_free_render(render);
+	}
 
 	hlist_for_each_entry_safe(hw_iter, hw_t, &xgf_hw_events, hlist) {
 		diff = (long long)now_ts - (long long)hw_iter->head_ts;
@@ -2066,17 +2123,18 @@ static int xgf_get_spid(struct xgf_render *render)
 	struct rb_root *r;
 	struct rb_node *rbn;
 	struct xgf_dep *iter;
-	int len, ret = 0;
+	const char *name;
+	bool by_runtime;
+	int ret = 0;
 	unsigned long long now_ts = xgf_get_time();
 	long long diff, scan_period;
 	unsigned long long spid_runtime, t_spid_runtime;
 
 	xgf_lockprove(__func__);
 
-	if (xgf_spid_ck_period > NSEC_PER_SEC || xgf_spid_ck_period < 0)
-		xgf_spid_ck_period = NSEC_PER_SEC;
-
-	scan_period = xgf_spid_ck_period;
+	scan_period = READ_ONCE(xgf_spid_ck_period);
+	if (scan_period > NSEC_PER_SEC || scan_period < 0)
+		scan_period = NSEC_PER_SEC;
 
 	diff = (long long)now_ts - (long long)last_update2spid_ts;
 
@@ -2089,27 +2147,13 @@ static int xgf_get_spid(struct xgf_render *render)
 		xgf_render_setup_wspid_list(render);
 	}
 
-	if (xgf_sp_name_id > 1 || xgf_sp_name_id < 0)
-		xgf_sp_name_id = 0;
-
-	if (!xgf_sp_name_id)
-		xgf_sp_name = SP_ALLOW_NAME;
-	else
-		xgf_sp_name = SP_ALLOW_NAME2;
-
-	len = strlen(xgf_sp_name);
-
-	if (!len)
-		return 0;
-
-	if (xgf_sp_name[len - 1] == '\n') {
-		len--;
-		xgf_trace("xgf_sp_name len:%d has a change line terminal", len);
-	}
+	/* The charp parameter owns its storage across scans. */
+	by_runtime = READ_ONCE(xgf_sp_name_id) == 1;
+	name = by_runtime ? SP_ALLOW_NAME2 : SP_ALLOW_NAME;
 
 	spid_runtime = 0;
 
-	if (render->spid && xgf_sp_name_id)
+	if (render->spid && by_runtime)
 		xgf_get_runtime(render->spid, &spid_runtime);
 
 	r = &render->deps_list;
@@ -2129,9 +2173,8 @@ static int xgf_get_spid(struct xgf_render *render)
 				|| (task_pid_nr(tsk) == render->render))
 				goto tsk_out;
 
-			if (!strncmp(tsk->comm, xgf_sp_name,
-				len)) {
-				if (xgf_sp_name_id) {
+			if (!strncmp(tsk->comm, name, strlen(name))) {
+				if (by_runtime) {
 					t_spid_runtime = (u64)task_sched_runtime(tsk);
 					if (t_spid_runtime > spid_runtime)
 						ret = task_pid_nr(tsk);
@@ -2148,7 +2191,7 @@ tsk_out:
 out:
 	last_update2spid_ts = now_ts;
 
-	if (!ret && render->spid && xgf_sp_name_id && spid_runtime)
+	if (!ret && render->spid && by_runtime && spid_runtime)
 		ret = render->spid;
 
 	return ret;
@@ -2216,14 +2259,13 @@ static unsigned long long xgf_sqrt(unsigned long long x)
 
 static void xgf_calculate_u_avg2sd(struct xgf_render *render)
 {
-	int i, interval, divisor;
-	unsigned long long diff, total, avg, stddev;
+	int i, interval;
+	unsigned long long diff, total, avg, stddev, square;
 
 	if (render->frame_count < 2)
 		return;
 
 	/* First calculate the average */
-	divisor = 0;
 	total = 0;
 	if (render->frame_count <= XGF_MAX_UFRMAES)
 		interval = render->frame_count - 1;
@@ -2231,19 +2273,13 @@ static void xgf_calculate_u_avg2sd(struct xgf_render *render)
 		interval = XGF_MAX_UFRMAES;
 
 	for (i = 0; i < interval; i++) {
-		if (xgf_ull_multi_add_overflow(1, total, render->u_runtime[i])) {
+		if (check_add_overflow(total, render->u_runtime[i], &total)) {
 			total = ULLONG_MAX;
-			divisor++;
 			break;
 		}
-
-		total += render->u_runtime[i];
-		divisor++;
 	}
-	if (divisor > 0) {
-		avg = div_u64(total, divisor);
-		render->u_avg_runtime = avg;
-	}
+	avg = div_u64(total, interval);
+	render->u_avg_runtime = avg;
 
 	/* Then try to determine standard deviation */
 	stddev = 0;
@@ -2253,19 +2289,13 @@ static void xgf_calculate_u_avg2sd(struct xgf_render *render)
 		else
 			diff = avg - render->u_runtime[i];
 
-		if ((xgf_ull_multi_add_overflow(0, diff, diff))
-			|| (xgf_ull_multi_add_overflow(1, stddev, (diff * diff)))) {
+		if (check_mul_overflow(diff, diff, &square) ||
+		    check_add_overflow(stddev, square, &stddev)) {
 			stddev = ULLONG_MAX;
 			break;
 		}
-
-		stddev += diff * diff;
 	}
-	if (divisor > 0) {
-		stddev = div_u64(stddev, divisor);
-		stddev = xgf_sqrt(stddev);
-		render->u_runtime_sd = stddev;
-	}
+	render->u_runtime_sd = xgf_sqrt(div_u64(stddev, interval));
 }
 
 int fpsgo_comp2xgf_qudeq_notify(int rpid, unsigned long long bufID, int cmd,
@@ -2310,6 +2340,10 @@ int fpsgo_comp2xgf_qudeq_notify(int rpid, unsigned long long bufID, int cmd,
 			ret = XGF_THREAD_NOT_FOUND;
 			goto qudeq_notify_err;
 		}
+		if (ts <= r->queue.end_ts) {
+			ret = XGF_PARAM_ERR;
+			break;
+		}
 		if (xgf_uboost) {
 			xgf_get_runtime(r->parent, &u_runtime);
 			/* store pre-frmae u runtime */
@@ -2318,10 +2352,8 @@ int fpsgo_comp2xgf_qudeq_notify(int rpid, unsigned long long bufID, int cmd,
 			xgf_calculate_u_avg2sd(r);
 			r->pre_u_runtime = u_runtime;
 		}
-		if (r->queue.end_ts && ts > r->queue.end_ts)
+		if (r->queue.end_ts)
 			q2q_time = ts - r->queue.end_ts;
-		else
-			q2q_time = 0;
 		r->queue.end_ts = ts;
 		cur_xgf_extra_sub = xgf_extra_sub;
 
@@ -2346,6 +2378,12 @@ int fpsgo_comp2xgf_qudeq_notify(int rpid, unsigned long long bufID, int cmd,
 
 		if (do_extra_sub)
 			cur_xgf_extra_sub = 0;
+
+		if (ret == -ESRCH) {
+			*run_time = 0;
+			xgf_free_render(r);
+			break;
+		}
 
 		if (!raw_runtime)
 			*run_time = raw_runtime;

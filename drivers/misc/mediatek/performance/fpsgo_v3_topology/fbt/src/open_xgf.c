@@ -2,6 +2,7 @@
 /* In-tree XGF implementation for NeoCore. */
 
 #include <linux/kernel.h>
+#include <linux/spinlock.h>
 #include <linux/math64.h>
 #include <linux/overflow.h>
 #include <linux/sched.h>
@@ -57,7 +58,7 @@ static long long open_ema2_round_div(long long num, long long den)
 
 	if (!den)
 		return 0;
-	quotient = div_s64(num, den);
+	quotient = div64_s64(num, den);
 	remainder = num % den;
 	abs_remainder =
 		remainder < 0 ? open_ema2_sat_neg(remainder) : remainder;
@@ -128,8 +129,9 @@ static void open_ema2_update_gradient(struct xgf_ema2_predictor *pt,
 		if (denominator > 0)
 			pt->L[i] = open_ema2_sat_add(
 				pt->L[i],
-				open_ema2_sat_neg(div_s64(
-					open_ema2_sat_mul(pt->nabla[i], pt->alpha),
+				open_ema2_sat_neg(div64_s64(
+					open_ema2_sat_mul(pt->nabla[i],
+							  pt->alpha),
 					denominator)));
 	}
 	pt->rmsprop_initialized = true;
@@ -237,29 +239,6 @@ static void open_ema2_fit(struct xgf_ema2_predictor *pt)
 	open_ema2_reset_accumulator(pt);
 }
 
-static unsigned long long open_task_runtime(pid_t pid,
-					    struct task_struct **taskp)
-{
-	struct task_struct *task;
-	unsigned long long runtime;
-
-	rcu_read_lock();
-	task = find_task_by_vpid(pid);
-	if (task)
-		get_task_struct(task);
-	rcu_read_unlock();
-
-	if (!task)
-		return 0;
-
-	runtime = task_sched_runtime(task);
-	if (taskp)
-		*taskp = task;
-	else
-		put_task_struct(task);
-	return runtime;
-}
-
 static struct task_struct *open_get_task(pid_t pid)
 {
 	struct task_struct *task;
@@ -272,98 +251,150 @@ static struct task_struct *open_get_task(pid_t pid)
 	return task;
 }
 
-static unsigned long long open_frame_window(const struct xgf_render *render,
-					    unsigned long long ts)
+static u64 open_frame_window(const struct xgf_render *render, u64 ts)
 {
-	unsigned long long start = render->queue.start_ts;
-	unsigned long long end = render->queue.end_ts;
-	unsigned long long q2q = 0;
-	unsigned long long frame = 0;
+	u64 start = render->open_last_sample_ts;
+	u64 q2q = start && ts > start ? ts - start : 0;
+	u64 enqueue = 0;
 
-	if (start && end > start)
-		frame = end - start;
+	if (!q2q && render->queue.start_ts &&
+	    render->queue.end_ts > render->queue.start_ts)
+		enqueue = render->queue.end_ts - render->queue.start_ts;
 
-	start = render->open_last_sample_ts;
-
-	if (start && ts > start)
-		q2q = ts - start;
-
-	return open_xgf_bound_frame_window(
-		frame, q2q, (unsigned long long)OPEN_XGF_MAX_FRAME_NS);
+	return open_xgf_bound_frame_window(enqueue, q2q, OPEN_XGF_MAX_FRAME_NS);
 }
 
-static unsigned long long open_dep_runtime(struct rb_root *root)
+struct open_runtime_sample {
+	pid_t render_pid;
+	pid_t tid;
+	u64 buffer_id;
+	u64 start_time;
+	u64 runtime;
+	u64 ts;
+};
+
+static DEFINE_SPINLOCK(open_runtime_lock);
+static struct open_runtime_sample open_samples[128];
+
+static u64 open_update_sample(const struct xgf_render *render,
+			      const struct open_runtime_sample *sample)
 {
-	struct rb_node *node;
-	struct xgf_dep *dep;
-	unsigned long long total = 0;
+	struct open_runtime_sample *slot = &open_samples[0];
+	u64 delta = 0;
+	int i;
 
-	for (node = rb_first(root); node; node = rb_next(node)) {
-		struct task_struct *task = NULL;
-		unsigned long long runtime;
+	spin_lock(&open_runtime_lock);
+	for (i = 0; i < ARRAY_SIZE(open_samples); i++) {
+		struct open_runtime_sample *prev = &open_samples[i];
 
-		dep = rb_entry(node, struct xgf_dep, rb_node);
-		if (!dep->render_dep)
-			continue;
-		runtime = open_task_runtime(dep->tid, &task);
-		if (!task)
-			continue;
-		put_task_struct(task);
-		if (ULLONG_MAX - total < runtime)
-			return ULLONG_MAX;
-		total += runtime;
+		if (prev->render_pid == sample->render_pid &&
+		    prev->buffer_id == sample->buffer_id &&
+		    prev->tid == sample->tid) {
+			/* A returning dependency may have missed several frames. */
+			if (render->open_sample_valid &&
+			    prev->ts == render->open_last_sample_ts &&
+			    prev->start_time == sample->start_time &&
+			    sample->runtime > prev->runtime)
+				delta = sample->runtime - prev->runtime;
+			slot = prev;
+			break;
+		}
+		if (prev->ts < slot->ts)
+			slot = prev;
 	}
-	return total;
+	*slot = *sample;
+	spin_unlock(&open_runtime_lock);
+	return delta;
+}
+
+static int open_task_delta(struct open_runtime_sample *sample,
+			   const struct xgf_render *render, pid_t tid,
+			   pid_t tgid, u64 *critical)
+{
+	struct task_struct *task = open_get_task(tid);
+	u64 delta;
+
+	if (!task)
+		return -ESRCH;
+	if (tgid && task->tgid != tgid) {
+		put_task_struct(task);
+		return -ESRCH;
+	}
+
+	sample->tid = tid;
+	sample->start_time = task->start_time;
+	sample->runtime = task_sched_runtime(task);
+	put_task_struct(task);
+
+	delta = open_update_sample(render, sample);
+	*critical = max(*critical, delta);
+	return 0;
+}
+
+static void open_record_queue_end(struct xgf_render *render, u64 ts)
+{
+	u64 *history = render->open_target_queue_ts;
+	unsigned int count = render->open_target_queue_count;
+
+	/* The FSTB poll can refer to an older, already sampled FIFO entry. */
+	if (!ts || (count && ts <= history[count - 1]))
+		return;
+	if (count == ARRAY_SIZE(render->open_target_queue_ts)) {
+		count--;
+		memmove(history, history + 1, count * sizeof(*history));
+	}
+	history[count] = ts;
+	render->open_target_queue_count = count + 1;
 }
 
 int xgf_est_runtime(pid_t r_pid, struct xgf_render *render,
 		    unsigned long long *runtime, unsigned long long ts)
 {
-	struct task_struct *task = NULL;
-	unsigned long long sched_runtime;
-	unsigned long long dep_runtime;
-	unsigned long long delta;
-	unsigned long long window;
+	struct open_runtime_sample sample = { .render_pid = r_pid, .ts = ts };
+	struct rb_node *node;
+	u64 critical = 0;
 
 	if (!render || !runtime || r_pid <= 0 || !ts)
 		return -EINVAL;
+	if (render->open_sample_valid && ts <= render->open_last_sample_ts) {
+		*runtime = 0;
+		return 0;
+	}
 
-	sched_runtime = open_task_runtime(r_pid, &task);
-	if (!task)
+	sample.buffer_id = render->bufID;
+	if (open_task_delta(&sample, render, r_pid, render->parent, &critical))
 		return -ESRCH;
-	put_task_struct(task);
-	dep_runtime = open_dep_runtime(&render->deps_list);
-	if (ULLONG_MAX - sched_runtime < dep_runtime)
-		sched_runtime = ULLONG_MAX;
-	else
-		sched_runtime += dep_runtime;
+	render->open_sched_runtime = sample.runtime;
 
-	if (!render->open_sample_valid) {
-		render->open_sched_runtime = sched_runtime;
-		render->open_last_sample_ts = ts;
-		render->open_sample_valid = 1;
-		*runtime = 0;
-		return 0;
+	/* The queue-end caller holds xgf_main_lock across both trees. */
+	for (node = rb_first(&render->out_deps_list); node;
+	     node = rb_next(node)) {
+		struct xgf_dep *dep = rb_entry(node, struct xgf_dep, rb_node);
+
+		/* A sibling TID can be reused before the next dependency scan. */
+		if (dep->render_dep && dep->tid > 0 && dep->tid != r_pid &&
+		    open_task_delta(&sample, render, dep->tid, render->parent,
+				    &critical))
+			dep->render_dep = 0;
 	}
-	if (ts <= render->open_last_sample_ts) {
-		*runtime = 0;
-		return 0;
+	for (node = rb_first(&render->deps_list); node; node = rb_next(node)) {
+		struct xgf_dep *dep = rb_entry(node, struct xgf_dep, rb_node);
+		struct xgf_dep *outer;
+
+		if (!dep->render_dep || dep->tid <= 0 || dep->tid == r_pid)
+			continue;
+		outer = xgf_get_dep(dep->tid, render, OUTER_DEPS, 0);
+		if (!outer || !outer->render_dep)
+			open_task_delta(&sample, render, dep->tid, 0,
+					&critical);
 	}
 
-	if (sched_runtime < render->open_sched_runtime)
-		delta = 0;
-	else
-		delta = sched_runtime - render->open_sched_runtime;
-
-	window = open_frame_window(render, ts);
-	if (window)
-		delta = open_xgf_bound_runtime(delta, window);
-	else
-		delta = 0;
-
-	render->open_sched_runtime = sched_runtime;
+	*runtime =
+		open_xgf_bound_runtime(critical, open_frame_window(render, ts));
+	/* FSTB polls too slowly to measure consecutive frame intervals. */
+	open_record_queue_end(render, ts);
 	render->open_last_sample_ts = ts;
-	*runtime = delta;
+	render->open_sample_valid = 1;
 	return 0;
 }
 EXPORT_SYMBOL(xgf_est_runtime);
@@ -616,30 +647,8 @@ int xgf_open_target_state(struct xgf_render *render,
 
 	if (!render->open_target_fps || render->open_target_fps > display_rate)
 		render->open_target_fps = display_rate;
-	if (queue_end_ts) {
-		if (render->open_target_queue_count &&
-		    queue_end_ts <=
-			    render->open_target_queue_ts
-				    [render->open_target_queue_count - 1]) {
-			render->open_target_queue_count = 0;
-			memset(render->open_target_queue_ts, 0,
-			       sizeof(render->open_target_queue_ts));
-		}
-		count = render->open_target_queue_count;
-		if (count < ARRAY_SIZE(render->open_target_queue_ts)) {
-			render->open_target_queue_ts[count] = queue_end_ts;
-			render->open_target_queue_count = count + 1;
-		} else {
-			memmove(render->open_target_queue_ts,
-				render->open_target_queue_ts + 1,
-				(sizeof(render->open_target_queue_ts) -
-				 sizeof(render->open_target_queue_ts[0])));
-			render->open_target_queue_ts
-				[ARRAY_SIZE(render->open_target_queue_ts) - 1] =
-				queue_end_ts;
-		}
-	}
 
+	open_record_queue_end(render, queue_end_ts);
 	count = render->open_target_queue_count;
 	history_frames = READ_ONCE(fstb_frame_num);
 	if (history_frames < 3)
@@ -690,7 +699,6 @@ int fpsgo_xgf2ko_calculate_target_fps(int pid, unsigned long long bufID,
 	int display_rate = xgf_get_display_rate();
 	int margin = 0;
 	int target = display_rate;
-	int interval_target;
 	int lookup_ret;
 
 	if (target_fps_margin)
@@ -704,9 +712,8 @@ int fpsgo_xgf2ko_calculate_target_fps(int pid, unsigned long long bufID,
 		frame_ns = cur_queue_end_ts - cur_dequeue_start_ts;
 	lookup_ret = xgf_open_target_lookup(pid, bufID, cur_queue_end_ts,
 					   display_rate, &target, &margin);
-	/* Use the interval fallback when render state is unavailable. */
-	/* A slow current frame can lower the stateful target. */
-	if (frame_ns) {
+	/* Prefer measured cadence over a single dequeue-to-queue interval. */
+	if (lookup_ret && frame_ns) {
 		static const int default_rates[OPEN_XGF_RATE_COUNT] = {
 			20, 25, 30, 40, 45, 60, 90, 120, 144, 240
 		};
@@ -717,23 +724,20 @@ int fpsgo_xgf2ko_calculate_target_fps(int pid, unsigned long long bufID,
 			rates = fstb_fps_choice;
 		else
 			rate_count = OPEN_XGF_RATE_COUNT;
-		interval_target = open_xgf_nearest_rate(
-			div_u64(NSEC_PER_SEC, frame_ns), rates,
-			rate_count, display_rate);
-		if (lookup_ret || interval_target < target) {
-			target = interval_target;
-			if (interval_target < display_rate) {
-				int low_margin =
-					READ_ONCE(fstb_target_fps_margin_low_fps);
-				int high_margin =
-					READ_ONCE(fstb_target_fps_margin_high_fps);
+		target =
+			open_xgf_nearest_rate(div64_u64(NSEC_PER_SEC, frame_ns),
+					      rates, rate_count, display_rate);
+		if (target < display_rate) {
+			int low_margin =
+				READ_ONCE(fstb_target_fps_margin_low_fps);
+			int high_margin =
+				READ_ONCE(fstb_target_fps_margin_high_fps);
 
-				if (low_margin < 0)
-					low_margin = 3;
-				if (high_margin < 0)
-					high_margin = 5;
-				margin = interval_target < 60 ? low_margin : high_margin;
-			}
+			if (low_margin < 0)
+				low_margin = 3;
+			if (high_margin < 0)
+				high_margin = 5;
+			margin = target < 60 ? low_margin : high_margin;
 		}
 	}
 	if (target > display_rate)

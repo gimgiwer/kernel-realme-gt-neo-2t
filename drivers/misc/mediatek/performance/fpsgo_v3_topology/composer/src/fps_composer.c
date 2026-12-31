@@ -257,6 +257,9 @@ void fpsgo_ctrl2comp_enqueue_start(int pid,
 
 	switch (f_render->frame_type) {
 	case NON_VSYNC_ALIGNED_TYPE:
+		if (enqueue_start_time < f_render->t_enqueue_start ||
+		    enqueue_start_time < f_render->t_enqueue_end)
+			break;
 		f_render->t_enqueue_start = enqueue_start_time;
 		FPSGO_COM_TRACE(
 			"pid[%d] type[%d] enqueue_s:%llu",
@@ -340,6 +343,9 @@ void fpsgo_ctrl2comp_enqueue_end(int pid,
 
 	switch (f_render->frame_type) {
 	case NON_VSYNC_ALIGNED_TYPE:
+		if (enqueue_end_time <= f_render->t_enqueue_end ||
+		    enqueue_end_time < f_render->t_enqueue_start)
+			break;
 		if (f_render->t_enqueue_end)
 			f_render->Q2Q_time =
 				enqueue_end_time - f_render->t_enqueue_end;
@@ -355,8 +361,8 @@ void fpsgo_ctrl2comp_enqueue_end(int pid,
 			fpsgo_comp2xgf_qudeq_notify(pid, f_render->buffer_id,
 					XGF_QUEUE_END, &running_time, &mid,
 					enqueue_end_time, f_render->hwui);
-		if (running_time != 0)
-			f_render->running_time = running_time;
+		f_render->running_time =
+			xgf_ret == XGF_NOTIFY_OK ? running_time : 0;
 		f_render->mid = mid;
 
 		fpsgo_comp2fbt_frame_start(f_render,
@@ -448,6 +454,9 @@ void fpsgo_ctrl2comp_dequeue_start(int pid,
 
 	switch (f_render->frame_type) {
 	case NON_VSYNC_ALIGNED_TYPE:
+		if (dequeue_start_time < f_render->t_dequeue_start ||
+		    dequeue_start_time < f_render->t_dequeue_end)
+			break;
 		f_render->t_dequeue_start = dequeue_start_time;
 		FPSGO_COM_TRACE("pid[%d] type[%d] dequeue_s:%llu",
 			pid, f_render->frame_type, dequeue_start_time);
@@ -522,6 +531,9 @@ void fpsgo_ctrl2comp_dequeue_end(int pid,
 
 	switch (f_render->frame_type) {
 	case NON_VSYNC_ALIGNED_TYPE:
+		if (dequeue_end_time <= f_render->t_dequeue_end ||
+		    dequeue_end_time < f_render->t_dequeue_start)
+			break;
 		f_render->t_dequeue_end = dequeue_end_time;
 		f_render->dequeue_length =
 			dequeue_end_time - f_render->t_dequeue_start;

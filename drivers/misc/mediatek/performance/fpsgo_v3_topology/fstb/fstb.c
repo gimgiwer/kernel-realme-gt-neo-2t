@@ -15,6 +15,7 @@
 #include <linux/sort.h>
 #include <linux/string.h>
 #include <linux/average.h>
+#include <linux/math64.h>
 #include <linux/topology.h>
 #include <linux/vmalloc.h>
 #include <linux/sched/clock.h>
@@ -1055,11 +1056,13 @@ out:
 		&& iter->target_fps_diff
 		&& !iter->target_fps_margin_gpu
 		&& !iter->target_fps_margin) {
-		eara_fps = iter->target_fps * 1000 + iter->target_fps_diff;
-		eara_fps /= 1000;
-		eara_fps = clamp(eara_fps, min_fps_limit, max_fps_limit);
+		s64 adjusted_fps =
+			(s64)iter->target_fps * 1000 + iter->target_fps_diff;
+
+		eara_fps = clamp_t(s64, div64_s64(adjusted_fps, 1000),
+				   min_fps_limit, max_fps_limit);
 	}
-	tolerence_fps = iter->target_fps_margin_gpu;
+	tolerence_fps = max(iter->target_fps_margin_gpu, 0);
 
 	switch (iter->sbe_state) {
 	case -1:
@@ -1073,8 +1076,9 @@ out:
 		break;
 	}
 
-	ged_kpi_set_target_FPS_margin(iter->bufid,
-		iter->target_fps, iter->target_fps_margin, iter->cpu_time);
+	if (eara_fps > 0)
+		ged_kpi_set_target_FPS_margin(iter->bufid, eara_fps,
+					      tolerence_fps, iter->cpu_time);
 
 	fpsgo_systrace_c_fstb_man(pid, iter->bufid, (int)cpu_time_ns, "t_cpu");
 	fpsgo_systrace_c_fstb(pid, iter->bufid, (int)max_current_cap,
@@ -1824,8 +1828,10 @@ void fpsgo_fbt2fstb_query_fps(int pid, unsigned long long bufID,
 			fpsgo_systrace_c_fstb_man(pid, iter->bufid,
 					iter->target_fps_diff, "eara_diff");
 
-			eara_fps += iter->target_fps_diff;
-			eara_fps = clamp(eara_fps, min_mlimit, max_mlimit);
+			eara_fps =
+				clamp_t(s64,
+					(s64)eara_fps + iter->target_fps_diff,
+					min_mlimit, max_mlimit);
 			*cooler_on = 1;
 
 			*target_fps = eara_fps / 1000;
@@ -2107,7 +2113,8 @@ static int set_soft_fps_level(int nr_level, struct fps_level *level)
 	if (nr_level != 1)
 		goto set_fps_level_err;
 
-	if (level->end > level->start)
+	if (level->end < CFG_MIN_FPS_LIMIT || level->end > level->start ||
+	    level->start > CFG_MAX_FPS_LIMIT)
 		goto set_fps_level_err;
 
 	memcpy(fps_levels, level, nr_level * sizeof(struct fps_level));
@@ -2306,70 +2313,31 @@ static ssize_t fstb_soft_level_store(struct kobject *kobj,
 		struct kobj_attribute *attr,
 		const char *buf, size_t count)
 {
-	char acBuffer[FPSGO_SYSFS_MAX_BUFF_SIZE];
-	char *sepstr, *substr;
-	int ret = -EINVAL, new_nr_fps_levels, i, start_fps, end_fps;
-	struct fps_level *new_levels;
+	char input[FPSGO_SYSFS_MAX_BUFF_SIZE];
+	struct fps_level level;
+	char *range, *token;
+	int nr, ret;
 
-	new_levels = kmalloc(sizeof(fps_levels), GFP_KERNEL);
-	if (new_levels == NULL)
-		return count;
+	if (!count || count >= sizeof(input) || memchr(buf, '\0', count - 1))
+		return -EINVAL;
+	memcpy(input, buf, count);
+	input[count] = '\0';
 
+	range = strim(input);
+	token = strsep(&range, " \t");
+	if (!range || kstrtoint(token, 10, &nr) || nr != 1)
+		return -EINVAL;
 
-	if ((count > 0) && (count < FPSGO_SYSFS_MAX_BUFF_SIZE)) {
-		if (scnprintf(acBuffer, FPSGO_SYSFS_MAX_BUFF_SIZE, "%s", buf)) {
-			acBuffer[count] = '\0';
-			sepstr = acBuffer;
+	range = strim(range);
+	token = strsep(&range, "-");
+	if (kstrtoint(token, 10, &level.start))
+		return -EINVAL;
+	level.end = level.start;
+	if (range && kstrtoint(range, 10, &level.end))
+		return -EINVAL;
 
-			substr = strsep(&sepstr, " ");
-			if (!substr ||
-					kstrtoint(substr, 10,
-					&new_nr_fps_levels) != 0 ||
-					new_nr_fps_levels > MAX_NR_FPS_LEVELS) {
-				ret = -EINVAL;
-				goto err;
-			}
-
-			for (i = 0; i < new_nr_fps_levels; i++) {
-				substr = strsep(&sepstr, " ");
-				if (!substr) {
-					ret = -EINVAL;
-					goto err;
-				}
-				/* maybe contiguous */
-				if (strchr(substr, '-')) {
-					if (sscanf(substr, "%d-%d",
-						&start_fps, &end_fps) != 2) {
-						ret = -EINVAL;
-						goto err;
-					}
-					new_levels[i].start = start_fps;
-					new_levels[i].end = end_fps;
-				} else { /* discrete */
-					if (kstrtoint(substr,
-						10, &start_fps) != 0) {
-						ret = -EINVAL;
-						goto err;
-					}
-					new_levels[i].start = start_fps;
-					new_levels[i].end = start_fps;
-				}
-			}
-
-			ret = !set_soft_fps_level(
-				new_nr_fps_levels, new_levels);
-
-			if (ret == 1)
-				ret = count;
-			else
-				ret = -EINVAL;
-		}
-	}
-
-err:
-	kfree(new_levels);
-
-	return count;
+	ret = set_soft_fps_level(nr, &level);
+	return ret ? ret : count;
 }
 
 static KOBJ_ATTR_RW(fstb_soft_level);

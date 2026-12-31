@@ -2420,7 +2420,7 @@ static unsigned long long fbt_cal_t2wnt(long long t_cpu_target,
 	rescue_length = t_cpu_target * (unsigned long long)percent;
 	rescue_length = div64_u64(rescue_length, 100ULL);
 
-	if (next_vsync - ts < rescue_length)
+	if (next_vsync <= ts || next_vsync - ts < rescue_length)
 		return 0ULL;
 
 	return (next_vsync - rescue_length - ts);
@@ -3391,7 +3391,11 @@ static void fbt_reset_boost(struct render_info *thr)
 	mutex_lock(&fbt_mlock);
 	if (!boost_ta)
 		fbt_set_min_cap_locked(thr, 0, 0);
-	fbt_check_max_blc_locked();
+	if (thr->pid == max_blc_pid && thr->buffer_id == max_blc_buffer_id)
+		fbt_check_max_blc_locked();
+	else
+		fbt_clear_state(thr);
+	boost->cur_stage = FPSGO_JERK_INACTIVE;
 	mutex_unlock(&fbt_mlock);
 
 	fpsgo_systrace_c_fbt(thr->pid, thr->buffer_id, 0, "perf idx");
@@ -3639,6 +3643,31 @@ void fpsgo_comp2fbt_frame_start(struct render_info *thr,
 		thr->Q2Q_time, "q2q time");
 
 	if (!thr->running_time) {
+		struct fbt_boost_info *boost = &thr->boost_info;
+		bool reset = boost->last_blc || boost->cur_stage;
+		int i;
+
+		/* Keep the next loading integral aligned with its Q2Q window. */
+		fbt_adjust_loading(thr, ts, FPSGO_ADJ_NONE);
+
+		mutex_lock(&blc_mlock);
+		reset |= thr->p_blc && thr->p_blc->blc;
+		mutex_unlock(&blc_mlock);
+
+		for (i = 0; i < RESCUE_TIMER_NUM; i++) {
+			struct fbt_jerk *jerk = &boost->proc.jerks[i];
+
+			if (!jerk->jerking)
+				continue;
+			reset = true;
+			/* Queued work must retain the render until it exits. */
+			if (jerk->postpone || hrtimer_cancel(&jerk->timer)) {
+				jerk->postpone = 0;
+				jerk->jerking = 0;
+			}
+		}
+		if (reset)
+			fbt_reset_boost(thr);
 		fpsgo_systrace_c_fbt(thr->pid, thr->buffer_id,
 			0, "zero running time");
 		return;

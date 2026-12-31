@@ -81,7 +81,7 @@ Penyembunyian dentry dan direktori mengandalkan `__d_lookup_rcu()` di `fs/dcache
 
 Penyembunyian metadata, map, dan procfs menggunakan tabel hash RCU `sus_path`, `sus_kstat`, dan `open_redirect`; spoofing `dev`/`ino` `/proc/[pid]/maps` via `susfs_sus_ino_for_show_map_vma()`; filter `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, menghapus `ksu_`, `susfs_`, dan `ksud`); `susfs_spoof_uname()` (dijaga static branch `susfs_uname_spoof_active` di bawah `susfs_uname_spin_lock`); serta spoofing `cmdline`/`bootconfig` yang dilindungi RCU (`fs/proc/cmdline.c`).
 
-Untuk overlay modul systemless dan Zygisk, gunakan [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) dan [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
+Untuk overlay modul systemless dan Zygisk, gunakan [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`, karena `kernelsu.force_feature=kernel_umount:1` dan NeoZygisk sudah menangani unmount) dan [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
 ### Profil daya, scheduler, dan termal
 

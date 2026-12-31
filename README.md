@@ -81,7 +81,7 @@ Dentry and directory hiding relies on `__d_lookup_rcu()` in `fs/dcache.c`, which
 
 Metadata, maps, and procfs cloaking use RCU-protected `sus_path`, `sus_kstat`, and `open_redirect` hash tables; `/proc/[pid]/maps` `dev`/`ino` spoofing via `susfs_sus_ino_for_show_map_vma()`; `kallsyms` filtering (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, strips `ksu_`, `susfs_`, and `ksud`); `susfs_spoof_uname()` (`sys_newuname` gated by the `susfs_uname_spoof_active` static branch, under `susfs_uname_spin_lock`); and RCU-protected `cmdline`/`bootconfig` spoofing (`fs/proc/cmdline.c`).
 
-For systemless module overlays and Zygisk, use [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) and [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
+For systemless module overlays and Zygisk, use [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`, since `kernelsu.force_feature=kernel_umount:1` and NeoZygisk already handle unmount) and [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
 ### Power profiles, scheduler, and thermals
 

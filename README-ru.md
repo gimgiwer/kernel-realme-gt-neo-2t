@@ -81,7 +81,7 @@ SuSFS 1.5.5 (`fs/susfs.c`) отвечает за сокрытие в VFS для 
 
 Для подмены метаданных, карт памяти и procfs используются RCU-таблицы `sus_path`, `sus_kstat` и `open_redirect`; подмена `dev`/`ino` в `/proc/[pid]/maps` через `susfs_sus_ino_for_show_map_vma()`; фильтр `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, убирает символы `ksu_`, `susfs_`, `ksud`); подмена `sys_newuname` через `susfs_spoof_uname()` (через static branch `susfs_uname_spoof_active` под `susfs_uname_spin_lock`); RCU-защищённая подмена `cmdline`/`bootconfig` (`fs/proc/cmdline.c`).
 
-Для оверлеев модулей и Zygisk подходят [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) и [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
+Для оверлеев модулей и Zygisk подходят [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`, так как `kernelsu.force_feature=kernel_umount:1` и NeoZygisk уже сами делают unmount) и [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
 ### Профили питания, планировщик и термоконтроль
 

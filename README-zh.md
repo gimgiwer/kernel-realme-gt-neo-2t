@@ -81,7 +81,7 @@ SuSFS 1.5.5（`fs/susfs.c`）为标记了 `TASK_STRUCT_NON_ROOT_USER_APP_PROC` �
 
 元数据、内存映射与 procfs 隐藏采用 RCU 保护的 `sus_path`、`sus_kstat` 和 `open_redirect` 哈希表；`/proc/[pid]/maps` 的 `dev`/`ino` 伪装由 `susfs_sus_ino_for_show_map_vma()` 实现；`kallsyms` 过滤（`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`）会剔除 `ksu_`、`susfs_` 与 `ksud` 符号；此外还包含经 `susfs_uname_spoof_active` 静态分支快速路径保护的 `susfs_spoof_uname()`（`susfs_uname_spin_lock`）及 RCU 保护的 `cmdline`/`bootconfig` 伪装（`fs/proc/cmdline.c`）。
 
-如需无系统修改的模块叠加与 Zygisk，推荐使用 [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount)（`disable_umount = true`）与 [NeoZygisk](https://github.com/JingMatrix/NeoZygisk)。
+如需无系统修改的模块叠加与 Zygisk，推荐使用 [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount)（`disable_umount = true`，因为 `kernelsu.force_feature=kernel_umount:1` 与 NeoZygisk 已负责卸载）与 [NeoZygisk](https://github.com/JingMatrix/NeoZygisk)。
 
 ### 电源配置、调度与温控
 

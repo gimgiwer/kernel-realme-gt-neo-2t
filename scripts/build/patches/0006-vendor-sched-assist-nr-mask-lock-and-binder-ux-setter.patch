@@ -1,3 +1,4 @@
+diff --git a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
 --- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
 +++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
 @@ -151,6 +151,7 @@
@@ -8,15 +9,17 @@
  extern void ux_init_rq_data(struct rq *rq);
  extern void ux_init_cpu_data(void);
  #ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD
-@@ -284,7 +285,7 @@
+@@ -284,7 +285,8 @@
  	}
  }
  
 -static inline bool is_sched_assist_scene() {
-+static inline bool is_sched_assist_scene(void) {
++static inline bool is_sched_assist_scene(void)
++{
  	return sched_assist_scene(SA_SLIDE) || sched_assist_scene(SA_INPUT) || sched_assist_scene(SA_LAUNCHER_SI) || sched_assist_scene(SA_ANIM);
  }
  
+diff --git a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
 --- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
 +++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
 @@ -62,7 +62,10 @@
@@ -92,7 +95,7 @@
  }
  
  #ifdef CONFIG_CGROUP_SCHED
-@@ -1044,6 +1064,18 @@
+@@ -1044,6 +1064,20 @@
  	return tsk && test_task_ux(tsk) && test_task_ux_depth(tsk->ux_depth);
  }
  
@@ -105,13 +108,15 @@
 +	WRITE_ONCE(task->ux_state, flag == 0 ? 0 :
 +		(flag == 1 ? SA_TYPE_LIGHT : SA_TYPE_HEAVY));
 +	WRITE_ONCE(task->ux_depth, 0);
++	if (!list_empty(&task->ux_entry) && !test_list_pick_ux(task))
++		dequeue_ux_thread(rq, task);
 +	task_rq_unlock(rq, task, &rf);
 +}
 +
  void ux_init_rq_data(struct rq *rq)
  {
  	if (!rq) {
-@@ -1052,8 +1084,6 @@
+@@ -1052,8 +1086,6 @@
  
  	INIT_LIST_HEAD(&rq->ux_thread_list);
  #ifdef CONFIG_OPLUS_FEATURE_SCHED_SPREAD

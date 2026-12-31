@@ -1,0 +1,430 @@
+diff --git a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
+--- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
++++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.c
+@@ -18,6 +18,14 @@
+ #include <linux/kallsyms.h>
+ #include <linux/trace_events.h>
+ #include <linux/thread_info.h>
++#include <linux/capability.h>
++#include <linux/compat.h>
++#include <linux/cred.h>
++#include <linux/ctype.h>
++#include <linux/ioctl.h>
++#include <linux/pid.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/task.h>
+ 
+ #include "sched_assist_common.h"
+ #include "sched_assist_slide.h"
+@@ -2125,13 +2133,10 @@ static int proc_ux_state_show(struct seq_file *m, void *v)
+ {
+-	struct inode *inode = m->private;
+-	struct task_struct *p;
+-	p = get_proc_task(inode);
+-	if (!p) {
+-		return -ESRCH;
+-	}
+-	task_lock(p);
+-	seq_printf(m, "%d\n", p->ux_state);
+-	task_unlock(p);
+-	put_task_struct(p);
+-	return 0;
++	struct task_struct *p = get_proc_task(m->private);
++
++	if (!p)
++		return -ESRCH;
++
++	seq_printf(m, "%d\n", READ_ONCE(p->ux_state));
++	put_task_struct(p);
++	return 0;
+ }
+@@ -2143,2 +2148,245 @@ static int proc_ux_state_open(struct inode *inode, struct file *filp)
+ 
++#define OPLUS_UX_TASK_IOCTL_READ \
++	_IOR(0x27, 0, struct oplus_ux_task_read_req)
++#define OPLUS_UX_TASK_IOCTL_WRITE \
++	_IOW(0x27, 1, struct oplus_ux_task_write_req)
++#define OPLUS_UX_SYSTEM_UID	1000
++#define OPLUS_UX_MEDIA_UID	1013
++#define OPLUS_UX_AUDIO_UID	1041
++
++struct oplus_ux_task_read_req {
++	__s32 pid;
++	__s32 tid;
++};
++
++struct oplus_ux_task_write_req {
++	__s32 pid;
++	__s32 tid;
++	__s32 value;
++};
++
++/* ColorOS flags above bit 7 overlap internal flags on this kernel. */
++static inline u32 sched_assist_userspace_ux_mask(void)
++{
++	u32 mask = SA_TYPE_LIGHT | SA_TYPE_HEAVY | SA_TYPE_ANIMATOR |
++		   SA_TYPE_LISTPICK;
++
++#ifdef CONFIG_UCLAMP_TASK
++	mask |= SA_TYPE_TURBO;
++#endif
++#ifdef CONFIG_KERNEL_LOCK_OPT
++	mask |= SA_TYPE_LISTPICK_LOCK;
++#endif
++	return mask;
++}
++
++static bool sched_assist_ux_access_allowed(struct task_struct *task,
++					   bool app_only)
++{
++	const kuid_t uid = current_euid();
++
++	if (same_thread_group(current, task) || uid_eq(uid, GLOBAL_ROOT_UID) ||
++	    uid_eq(uid, KUIDT_INIT(OPLUS_UX_SYSTEM_UID)))
++		return true;
++	if (!app_only && (uid_eq(uid, KUIDT_INIT(OPLUS_UX_MEDIA_UID)) ||
++			  uid_eq(uid, KUIDT_INIT(OPLUS_UX_AUDIO_UID))))
++		return true;
++	return capable(CAP_SYS_NICE);
++}
++
++static struct task_struct *sched_assist_lookup_ux_task(int pid, int tid,
++						       bool check_pid,
++						       bool app_only)
++{
++	struct task_struct *task;
++
++	if (check_pid && (pid < 1 || pid > (int)PID_MAX_LIMIT))
++		return ERR_PTR(-ESRCH);
++	if (tid < 1 || tid > (int)PID_MAX_LIMIT)
++		return ERR_PTR(-ESRCH);
++
++	rcu_read_lock();
++	task = find_task_by_vpid(tid);
++	if (task && check_pid && task_tgid_vnr(task) != pid)
++		task = NULL;
++	if (task)
++		get_task_struct(task);
++	rcu_read_unlock();
++	if (!task)
++		return ERR_PTR(-ESRCH);
++	if (!sched_assist_ux_access_allowed(task, app_only)) {
++		put_task_struct(task);
++		return ERR_PTR(-EPERM);
++	}
++	return task;
++}
++
++static int sched_assist_apply_ux_value(struct task_struct *task, int value,
++				       int mask)
++{
++	struct rq_flags rf;
++	struct rq *rq;
++	int bits, old, updated;
++
++	if (value < 0)
++		return -EINVAL;
++
++	/* Only literal zero clears UX. Priority-only writes do nothing. */
++	if (value == SA_OPT_CLEAR)
++		bits = SA_TYPE_LISTPICK | SA_TYPE_HEAVY | SA_TYPE_LIGHT;
++	else
++		bits = value & mask;
++	if (!bits)
++		return 0;
++
++	rq = task_rq_lock(task, &rf);
++	do {
++		old = READ_ONCE(task->ux_state);
++		updated = value & SA_OPT_SET ? old | bits : old & ~bits;
++	} while (cmpxchg(&task->ux_state, old, updated) != old);
++
++	if (task->sched_class == &fair_sched_class && task_on_rq_queued(task)) {
++		bool pick = test_list_pick_ux(task);
++
++		if (pick && list_empty(&task->ux_entry)) {
++			update_rq_clock(rq);
++			enqueue_ux_thread(rq, task);
++		} else if (!pick && !list_empty(&task->ux_entry)) {
++			dequeue_ux_thread(rq, task);
++		}
++	}
++	task_rq_unlock(rq, task, &rf);
++
++	sched_assist_systrace_pid(task->tgid, updated, "ux_state %d",
++				  task->pid);
++	return 0;
++}
++
++void sched_assist_add_binder_ux(struct task_struct *task, int type)
++{
++	sched_assist_apply_ux_value(task, SA_OPT_SET | type,
++				    SA_TYPE_HEAVY | SA_TYPE_ONCE_UX);
++}
++
++static ssize_t proc_ux_task_write_common(const char __user *ubuf, size_t count,
++					 bool app_only)
++{
++	struct task_struct *task;
++	char buf[48], *tid_str, *value_str;
++	int tid, value, err;
++
++	if (!count || count >= sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, ubuf, count))
++		return -EFAULT;
++	buf[count] = '\0';
++	if (buf[0] != 'p' || !isspace(buf[1]) || memchr(buf, '\0', count - 1))
++		return -EINVAL;
++
++	value_str = skip_spaces(buf + 1);
++	tid_str = strsep(&value_str, " \t\n,");
++	if (!value_str)
++		return -EINVAL;
++	err = kstrtoint(tid_str, 10, &tid);
++	if (err)
++		return err == -ERANGE ? -ESRCH : -EINVAL;
++	if (kstrtoint(strim(value_str), 10, &value))
++		return -EINVAL;
++
++	task = sched_assist_lookup_ux_task(0, tid, false, app_only);
++	if (IS_ERR(task))
++		return PTR_ERR(task);
++
++	err = sched_assist_apply_ux_value(task, value,
++					 sched_assist_userspace_ux_mask());
++	put_task_struct(task);
++	return err ? err : count;
++}
++
++static long proc_ux_task_ioctl_common(unsigned int cmd, unsigned long arg,
++				      bool app_only)
++{
++	struct oplus_ux_task_write_req req;
++	struct task_struct *task;
++	long ret;
++
++	BUILD_BUG_ON(OPLUS_UX_TASK_IOCTL_READ != 0x80082700UL);
++	BUILD_BUG_ON(OPLUS_UX_TASK_IOCTL_WRITE != 0x400c2701UL);
++
++	if (cmd != OPLUS_UX_TASK_IOCTL_READ && cmd != OPLUS_UX_TASK_IOCTL_WRITE)
++		return -ENOTTY;
++
++	/* READ supplies only the pid/tid prefix of the WRITE request. */
++	if (copy_from_user(&req, (void __user *)arg, _IOC_SIZE(cmd)))
++		return -EFAULT;
++	task = sched_assist_lookup_ux_task(req.pid, req.tid, true, app_only);
++	if (IS_ERR(task))
++		return PTR_ERR(task);
++
++	if (cmd == OPLUS_UX_TASK_IOCTL_READ)
++		ret = READ_ONCE(task->ux_state);
++	else
++		ret = sched_assist_apply_ux_value(task, req.value,
++						  sched_assist_userspace_ux_mask());
++	put_task_struct(task);
++	return ret;
++}
++
++static ssize_t proc_ux_task_write(struct file *file, const char __user *ubuf,
++				  size_t count, loff_t *ppos)
++{
++	return proc_ux_task_write_common(ubuf, count, false);
++}
++
++static long proc_ux_task_ioctl(struct file *file, unsigned int cmd,
++			       unsigned long arg)
++{
++	return proc_ux_task_ioctl_common(cmd, arg, false);
++}
++
++static ssize_t proc_ux_task_app_write(struct file *file,
++				      const char __user *ubuf,
++				      size_t count, loff_t *ppos)
++{
++	return proc_ux_task_write_common(ubuf, count, true);
++}
++
++static long proc_ux_task_app_ioctl(struct file *file, unsigned int cmd,
++				   unsigned long arg)
++{
++	return proc_ux_task_ioctl_common(cmd, arg, true);
++}
++
++#ifdef CONFIG_COMPAT
++static long proc_ux_task_compat_ioctl(struct file *file, unsigned int cmd,
++				      unsigned long arg)
++{
++	return proc_ux_task_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
++}
++
++static long proc_ux_task_app_compat_ioctl(struct file *file, unsigned int cmd,
++					  unsigned long arg)
++{
++	return proc_ux_task_app_ioctl(file, cmd, (unsigned long)compat_ptr(arg));
++}
++#endif
++
++static const struct file_operations proc_ux_task_fops = {
++	.owner		= THIS_MODULE,
++	.write		= proc_ux_task_write,
++	.unlocked_ioctl	= proc_ux_task_ioctl,
++#ifdef CONFIG_COMPAT
++	.compat_ioctl	= proc_ux_task_compat_ioctl,
++#endif
++};
++
++static const struct file_operations proc_ux_task_app_fops = {
++	.owner		= THIS_MODULE,
++	.write		= proc_ux_task_app_write,
++	.unlocked_ioctl	= proc_ux_task_app_ioctl,
++#ifdef CONFIG_COMPAT
++	.compat_ioctl	= proc_ux_task_app_compat_ioctl,
++#endif
++};
++
+ static ssize_t proc_ux_state_write(struct file *file, const char __user *buf,
+@@ -2151,35 +2399,19 @@ static ssize_t proc_ux_state_write(struct file *file, const char __user *buf,
+-	memset(buffer, 0, sizeof(buffer));
+-
+-	if (count > sizeof(buffer) - 1)
+-		count = sizeof(buffer) - 1;
+-	if (copy_from_user(buffer, buf, count)) {
+-		return -EFAULT;
+-	}
+-
+-	err = kstrtoint(strstrip(buffer), 0, &ux_state);
+-	if(err) {
+-		return err;
+-	}
+-	task = get_proc_task(file_inode(file));
+-	if (!task) {
+-		return -ESRCH;
+-	}
+-
+-	if (ux_state < 0) {
+-		put_task_struct(task);
+-		return -EINVAL;
+-	}
+-
+-	if (ux_state == SA_OPT_CLEAR) { /* clear all ux type but animator */
+-		task->ux_state &= ~(SA_TYPE_LISTPICK | SA_TYPE_HEAVY | SA_TYPE_LIGHT);
+-	} else if (ux_state & SA_OPT_SET) { /* set target ux type and clear set opt */
+-		task->ux_state |= ux_state & (~SA_OPT_SET);
+-	} else if (task->ux_state & ux_state) { /* reset target ux type */
+-		task->ux_state &= ~ux_state;
+-	}
+-	sched_assist_systrace_pid(task->tgid, task->ux_state, "ux_state %d", task->pid);
+-
+-	put_task_struct(task);
+-
+-	return count;
++	if (!count || count >= sizeof(buffer))
++		return -EINVAL;
++	if (copy_from_user(buffer, buf, count))
++		return -EFAULT;
++	buffer[count] = '\0';
++	if (memchr(buffer, '\0', count - 1))
++		return -EINVAL;
++
++	err = kstrtoint(strim(buffer), 0, &ux_state);
++	if (err)
++		return err;
++	task = get_proc_task(file_inode(file));
++	if (!task)
++		return -ESRCH;
++
++	err = sched_assist_apply_ux_value(task, ux_state, ~SA_OPT_SET);
++	put_task_struct(task);
++	return err ? err : count;
+ }
+@@ -2189,26 +2421,28 @@ static ssize_t proc_ux_state_read(struct file *file, char __user *buf,
+ {
+-	char buffer[256];
+-	struct task_struct *task = NULL;
+-	int ux_state = -1;
+-	size_t len = 0;
+-	int cpuset_id = 0;
+-
+-	task = get_proc_task(file_inode(file));
+-
+-	if (!task)
+-		return -ESRCH;
+-
+-#ifdef CONFIG_CGROUP_SCHED
+-	cpuset_id = task_css(task, cpuset_cgrp_id)->id;
+-#endif
+-	ux_state = task->ux_state;
+-	put_task_struct(task);
+-
+-	len = snprintf(buffer, sizeof(buffer), "pid=%d ux_state=%d inherit=%llx(fu:%d mu:%d rw:%d bi:%d) cpuset_id=%d\n",
+-		task->pid, ux_state, (u64)atomic64_read(&task->inherit_ux),
+-		test_inherit_ux(task, INHERIT_UX_FUTEX), test_inherit_ux(task, INHERIT_UX_MUTEX),
+-		test_inherit_ux(task, INHERIT_UX_RWSEM), test_inherit_ux(task, INHERIT_UX_BINDER),
+-		cpuset_id);
+-
+-	return simple_read_from_buffer(buf, count, ppos, buffer, len);
++	struct task_struct *task = get_proc_task(file_inode(file));
++	char buffer[256];
++	int cpuset_id = 0;
++	u64 inherit;
++	size_t len;
++
++	if (!task)
++		return -ESRCH;
++
++#ifdef CONFIG_CPUSETS
++	rcu_read_lock();
++	cpuset_id = task_css(task, cpuset_cgrp_id)->id;
++	rcu_read_unlock();
++#endif
++	inherit = atomic64_read(&task->inherit_ux);
++	len = scnprintf(buffer, sizeof(buffer),
++			"pid=%d ux_state=%d inherit=%llx(fu:%d mu:%d rw:%d bi:%d) cpuset_id=%d\n",
++			task->pid, READ_ONCE(task->ux_state), inherit,
++			!!inherit_ux_get_bits(inherit, INHERIT_UX_FUTEX),
++			!!inherit_ux_get_bits(inherit, INHERIT_UX_MUTEX),
++			!!inherit_ux_get_bits(inherit, INHERIT_UX_RWSEM),
++			!!inherit_ux_get_bits(inherit, INHERIT_UX_BINDER),
++			cpuset_id);
++	put_task_struct(task);
++
++	return simple_read_from_buffer(buf, count, ppos, buffer, len);
+ }
+@@ -2540,10 +2774,28 @@
+ 		goto err_node_impt;
+ 	}
+ 
++	proc_node = proc_create("ux_task", 0666, d_sched_assist, &proc_ux_task_fops);
++	if (!proc_node) {
++		ux_err("failed to create proc node ux_task\n");
++		goto err_node_ux_task;
++	}
++
++	proc_node = proc_create("ux_task_app", 0666, d_sched_assist, &proc_ux_task_app_fops);
++	if (!proc_node) {
++		ux_err("failed to create proc node ux_task_app\n");
++		goto err_node_ux_task_app;
++	}
++
+ 	return 0;
+ 
++err_node_ux_task_app:
++	remove_proc_entry("ux_task", d_sched_assist);
++
++err_node_ux_task:
++	remove_proc_entry("sched_impt_task", d_sched_assist);
++
+ err_node_impt:
+-	remove_proc_entry(OPLUS_SCHEDASSIST_PROC_DIR, NULL);
++	remove_proc_entry(OPLUS_SCHEDASSIST_PROC_DIR, d_oplus_scheduler);
+ 
+ err_dir_sa:
+ 	remove_proc_entry(OPLUS_SCHEDULER_PROC_DIR, NULL);
+diff --git a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
+--- a/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
++++ b/oplus/kernel/oplus_performance/sched_assist/sched_assist_common.h
+@@ -181,2 +181,3 @@
+ extern bool test_set_inherit_ux(struct task_struct *task);
++extern void sched_assist_add_binder_ux(struct task_struct *task, int type);
+ extern int get_ux_state_type(struct task_struct *task);

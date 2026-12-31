@@ -53,6 +53,7 @@
 
 #include <linux/capability.h>
 #include <linux/cred.h>
+#include <linux/ctype.h>
 #include <linux/fdtable.h>
 #include <linux/file.h>
 #include <linux/freezer.h>
@@ -179,21 +180,25 @@ static int binder_ux_apply(int tid, int flag)
 static ssize_t binder_ux_flag_write(struct file *file, const char __user *ubuf,
 		size_t count, loff_t *ppos)
 {
-	char buf[32];
-	int tid, flag, used;
-	int ret;
+	char buf[32], *tid_str, *flag_str;
+	int tid, flag, ret;
 
 	if (!count || count >= sizeof(buf))
 		return -EINVAL;
 	if (copy_from_user(buf, ubuf, count))
 		return -EFAULT;
 	buf[count] = '\0';
-	if (sscanf(buf, "p %d %d%n", &tid, &flag, &used) != 2 &&
-	    sscanf(buf, "p %d, %d%n", &tid, &flag, &used) != 2)
+	if (buf[0] != 'p' || !isspace(buf[1]) || memchr(buf, '\0', count - 1))
 		return -EINVAL;
-	while (buf[used] == ' ' || buf[used] == '\t' || buf[used] == '\n')
-		used++;
-	if (buf[used] != '\0')
+
+	flag_str = skip_spaces(buf + 1);
+	tid_str = strsep(&flag_str, " \t\n,");
+	if (!flag_str)
+		return -EINVAL;
+	ret = kstrtoint(tid_str, 10, &tid);
+	if (ret)
+		return ret == -ERANGE ? -ESRCH : -EINVAL;
+	if (kstrtoint(strim(flag_str), 10, &flag))
 		return -EINVAL;
 
 	ret = binder_ux_apply(tid, flag);
@@ -3484,10 +3489,6 @@ static int binder_proc_transaction(struct binder_transaction *t,
 	bool oneway = !!(t->flags & TF_ONE_WAY);
 	bool pending_async = false;
 
-#ifdef OPLUS_FEATURE_SCHED_ASSIST
-	struct task_struct *grp_leader = NULL;
-	struct task_struct *curr = current;
-#endif
 #if defined(CONFIG_OPLUS_FEATURE_BINDER_STATS_ENABLE)
 	struct binder_notify binder_notify_obj;
 
@@ -3595,17 +3596,23 @@ static int binder_proc_transaction(struct binder_transaction *t,
 
 	if (!pending_async) {
 #ifdef OPLUS_FEATURE_SCHED_ASSIST
-		if (thread && thread->task) {
-			grp_leader = thread->task->group_leader;
-			if (grp_leader && is_sf(curr) && oneway) {
-				if (is_launcher(grp_leader)) {
-					set_heavy_ux(thread->task);
-				} else if (test_task_ux(grp_leader)) {
-					set_once_ux(thread->task);
-					if (ux_debug_enable())
-						ux_debug_systrace_c(thread->task->pid, SA_TYPE_ONCE_UX);
-				}
-			}
+		if (oneway && thread && thread->task && is_sf(current)) {
+			struct task_struct *leader;
+			int type = 0;
+
+			/* exec can replace the group leader. */
+			rcu_read_lock();
+			leader = READ_ONCE(thread->task->group_leader);
+			if (leader && is_launcher(leader))
+				type = SA_TYPE_HEAVY;
+			else if (test_task_ux(leader))
+				type = SA_TYPE_ONCE_UX;
+			rcu_read_unlock();
+
+			if (type)
+				sched_assist_add_binder_ux(thread->task, type);
+			if (type == SA_TYPE_ONCE_UX && ux_debug_enable())
+				ux_debug_systrace_c(thread->task->pid, type);
 		}
 #endif
 		binder_wakeup_thread_ilocked(proc, thread, !oneway /* sync */);

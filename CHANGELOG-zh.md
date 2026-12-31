@@ -2,6 +2,25 @@
 
 [🇺🇸 English](CHANGELOG.md) | [🇷🇺 Русский](CHANGELOG-ru.md) | [🇨🇳 中文](CHANGELOG-zh.md) | [🇮🇩 Bahasa Indonesia](CHANGELOG-id.md)
 
+## [Unreleased]
+
+### 压缩（zram）与网络
+- 回移 `lzo-rle` 与 ARM64 64 位 LZO 快速路径，强制执行 Crypto API `dst` 边界并在零扫描器中加入 `ir < limit` 保护。
+- 新增清理后的非差分 `lz4kd` 4 KB 压缩器（`CONFIG_CRYPTO_LZ4KD=y`），修复重叠 `memcpy` UB，优化短偏移解码并校验 `dst`。
+- 回移 LZ4 v1.10.0 压缩/解压器（`lib/lz4/lz4_v110.*`）。
+- 修复 `zstd` 空基址 UB（`lib/zstd/compress.c`），在 `zcomp_decompress()` 中强制校验整页 `PAGE_SIZE` 输出。
+- 新增独立主机 ASan/UBSan 测试工具（`tools/testing/neocore/zram_algos_test.c` 与 `zram_shim/`）。
+- 在 `arch/arm64/configs/custom_rmx3357.config` 启用缺失的 `nf_tables` 表达式（`CONFIG_NFT_DUP_IPV4`、`CONFIG_NFT_DUP_IPV6`、`CONFIG_NFT_DUP_NETDEV`、`CONFIG_NFT_FWD_NETDEV`、`CONFIG_NFT_OSF`、`CONFIG_NFT_TUNNEL`）。
+
+### KernelSU-Next、SuSFS、显示、触控与电源
+- 在 `sys_newuname()` 中以 `susfs_uname_spoof_active` 静态分支保护 `susfs_spoof_uname()`；串行化 `selinux_hide_enabled` 并在首次替换前初始化 `fake_status`；在 `newfstat` 中返回 `init.rc` 后缀。
+- 回移 ARM64/compat `close_range`；加固 MM 回收、命名空间辅助函数、MTK DRM GCE 客户端共享、nanohub、`mtk-vcodec`、`imgsensor` 稳压器、`imx355`、`infrared_power_work`/OC 处理及 `oplus_connectivity_sla` / `oplus_score` UID 锁校验。
+- 调整分簇 `schedutil` 调频延迟（`1000-2000-3000`/`15-10-10`、`1000-2000-2500`/`15-10-10`、`500-1500-2000`/`15-12-12`、`250-250-250`/`30-30-30`），保护 PPM 核心停放，限制 boost floor 并补充 `set_ui_ctrl` 桩。
+- 新增 MT6360 31 档 `FLASH_IOC_SET_TORCH_RAW`、双 ALS 环境光门控、暗光缓启、全路径 PT 低功耗上限及手电/闪光灯错误串行化。
+- 为 `ams643ye01` 添加热切换 `ON->DOZE`、`DISPLAY_P3` `lcm_color_mode` 与 `seed_mode` 处理；为 AW8697 0832 支持柔和触控波形。
+- 在 gadget 拆卸期间保持 Android configfs USB 设备存活；新增 `0005-vendor-charger-real-fcc-and-cycle-count.patch` 与 `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`。
+- 当 `init.rmx3357_defaults.rc` 声明 `neocore_power_sync` 时将开机调优与模式同步移交 `/system_ext/bin/neocore-power-sync`；在 mksh `power_sync.sh` 中改用 `cat` 读取 `sched_power_profile`。
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next、BakaSU 与 SuSFS

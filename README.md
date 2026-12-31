@@ -61,7 +61,7 @@ Unlock the bootloader and back up your stock `boot.img` before flashing.
    fastboot reboot
    ```
    Install [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` inside the manager (module documentation in [`userspace/README.md`](userspace/README.md)), and reboot once more.
-4. Hardware safe mode — if a module causes a bootloop, press **Volume Down** (`KEY_VOLUMEDOWN`) three times during startup. The input driver (`drivers/input/input.c`) intercepts the sequence and disables module loading for that boot.
+4. Hardware safe mode — if a module causes a bootloop, press **Volume Down** (`KEY_VOLUMEDOWN`) three times during startup. The input driver (`drivers/input/input.c` → `ksu_handle_input_handle_event()` in `KernelSU-Next/kernel/runtime/ksud_integration.c`) intercepts the sequence and disables module loading for that boot.
 5. Rollback to stock:
    ```bash
    adb reboot bootloader
@@ -79,7 +79,7 @@ SuSFS 1.5.5 (`fs/susfs.c`) handles VFS cloaking for processes flagged with `TASK
 
 Dentry and directory hiding relies on `__d_lookup_rcu()` in `fs/dcache.c`, which skips `INODE_STATE_SUS_PATH` inodes inside RCU critical sections, and `susfs_sus_ino_for_filldir64()` to filter directory entries. Mounts with `DEFAULT_SUS_MNT_ID` (`susfs_mnt_alloc_id`) are omitted from `/proc/mounts`, `/proc/mountinfo`, `/proc/mountstats`, and `/proc/[pid]/fdinfo/`. In `fs/statfs.c`, `vfs_statfs()` walks `mnt_parent` past hidden mounts using `legitimize_mnt()` under `rcu_read_lock()`.
 
-Metadata, maps, and procfs cloaking use RCU-protected `sus_path`, `sus_kstat`, and `open_redirect` hash tables; `/proc/[pid]/maps` `dev`/`ino` spoofing via `susfs_sus_ino_for_show_map_vma()`; `kallsyms` filtering (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, strips `ksu_`, `susfs_`, and `ksud`); `susfs_spoof_uname()` (`sys_newuname` under `susfs_uname_spin_lock`); and RCU-protected `cmdline`/`bootconfig` spoofing (`fs/proc/cmdline.c`).
+Metadata, maps, and procfs cloaking use RCU-protected `sus_path`, `sus_kstat`, and `open_redirect` hash tables; `/proc/[pid]/maps` `dev`/`ino` spoofing via `susfs_sus_ino_for_show_map_vma()`; `kallsyms` filtering (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, strips `ksu_`, `susfs_`, and `ksud`); `susfs_spoof_uname()` (`sys_newuname` gated by the `susfs_uname_spoof_active` static branch, under `susfs_uname_spin_lock`); and RCU-protected `cmdline`/`bootconfig` spoofing (`fs/proc/cmdline.c`).
 
 For systemless module overlays and Zygisk, use [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) and [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
@@ -89,10 +89,10 @@ On stock realme UI, MediaTek `schedutil` frequently boosts Cortex-A78 cores into
 
 | ID | Profile | Little (CPUs 0–3) | Mid (CPUs 4–6) | Prime (CPU 7) | Rate limits (up / down L-M-P) | Notes |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| `0` | Super Power Saving | 1.625 GHz @ 906 mV | Offline via PPM (1.855 GHz @ 900 mV cap) | 1.998 GHz @ 875 mV | 1000 µs / 20-20-30 ms | Mid cluster gated via `mt_ppm_forcelimit_cpu_core`; 10% GPU margin (`10`/`100`); 180 Hz touch. |
-| `1` | Power Saving | 1.625 GHz @ 906 mV | 1.985 GHz @ 950 mV | 2.141 GHz @ 900 mV | 1000 µs / 20-30-30 ms | All 8 cores online; 10% GPU margin (`10`/`100`); 360 Hz touch. |
-| `2` | Balanced *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956 mV | 500 µs / 20-20-30 ms | Daily default; 15% GPU margin (`15`/`150`); 360 Hz touch. |
-| `3` | GT Mode | 2.000 GHz (uncapped) | 2.600 GHz (uncapped) | 3.000 GHz (uncapped) | 250 µs / 30-30-30 ms | No cluster caps (`0` in table); 15% GPU margin (`15`/`150`); 360 Hz touch. |
+| `0` | Super Power Saving | 1.625 GHz @ 906.25 mV | Offline via PPM (1.855 GHz @ 893.75 mV cap) | 1.998 GHz @ 875 mV | 1000-2000-3000 µs / 15-10-10 ms | Mid cluster gated via `mt_ppm_forcelimit_cpu_core`; 10% GPU margin (`10`/`100`); 180 Hz touch. |
+| `1` | Power Saving | 1.625 GHz @ 906.25 mV | 1.985 GHz @ 918.75 mV | 2.141 GHz @ 900 mV | 1000-2000-2500 µs / 15-10-10 ms | All 8 cores online; 10% GPU margin (`10`/`100`); 360 Hz touch. |
+| `2` | Balanced *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956.25 mV | 500-1500-2000 µs / 15-12-12 ms | Daily default; 15% GPU margin (`15`/`150`); 360 Hz touch. |
+| `3` | GT Mode | 2.000 GHz (uncapped) | 2.600 GHz (uncapped) | 3.000 GHz (uncapped) | 250-250-250 µs / 30-30-30 ms | No cluster caps (`0` in table); 15% GPU margin (`15`/`150`); 360 Hz touch. |
 
 Manual profile switching from a root shell:
 ```bash
@@ -102,11 +102,11 @@ su -c sysctl -w kernel.sched_power_profile=2
 
 #### Touch boost, harmonic timer, and brownout controls
 
-`drivers/input/input.c` fires a 35 ms EAS boost on `EV_ABS` (`BTN_TOUCH` or `INPUT_PROP_DIRECT`) events with a 60 ms `atomic_long_cmpxchg()` debounce and tracks ownership under `touch_boost_lock` so vendor ORMS boosts are not cleared prematurely. Vendor touchpanel patch `0003-vendor-touchpanel-persist-360hz-on-resume.patch` stores `high_frame_value` under `ts->mutex` and reapplies it on resume (360 Hz in Profiles 1–3, 180 Hz in Profile 0).
+`drivers/input/input.c` fires a 35 ms EAS boost on `EV_ABS` (`BTN_TOUCH` or `INPUT_PROP_DIRECT`) events with a 60 ms `atomic_long_cmpxchg()` debounce and tracks ownership under `touch_boost_lock` so vendor ORMS boosts are not cleared prematurely. Vendor touchpanel patch `0003-vendor-touchpanel-persist-360hz-on-resume.patch` stores `high_frame_value` under `ts->mutex` and reapplies it on resume (360 Hz in Profiles 1–3, 180 Hz in Profile 0), and `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch` reapplies `high_frame_value` after game mode writes while dumping FT3518 registers `0x88`/`0x8A`.
 
 With `CONFIG_HZ=360`, the tick interval is $1000 / 360 \approx 2.777\text{ ms}$, which divides cleanly into 120 Hz frames (8.333 ms, 3 ticks) and 60 Hz frames (16.666 ms, 6 ticks). `kernel/sched/rt.c` sets `sysctl_sched_rr_timeslice = (MSEC_PER_SEC * RR_TIMESLICE) / HZ` (100 ms at 360 Hz).
 
-PMIC MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) triggers at `bat_percent_limit=15` to guard against voltage droop below 3.4 V and exits above 18%, on charger attach, or when `bat_percent_limit` is set to `0` (`bat_percent_notify_spinlock` prevents missed `LEVEL_0` wakeups). `mtk_ppm_policy_pwr_thro.c` tracks `bat_per`, `bat_oc`, and `low_bat` budgets separately and applies the lowest non-zero active budget instead of stalling at 600 mW. Vendor charger patches (`0001`, `0002`) report dual-cell 4500 mAh (`4500000` µAh) via `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (bounded to 100–20000 mAh with 4500 mAh fallback) and enable `smart_chg_soh_support`.
+PMIC MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) triggers at `bat_percent_limit=15` to guard against voltage droop below 3.4 V and exits at ≥ 18%, on charger attach, or when `bat_percent_limit` is set to `0` (`bat_percent_notify_spinlock` prevents missed `LEVEL_0` wakeups). `mtk_ppm_policy_pwr_thro.c` tracks `bat_per`, `bat_oc`, and `low_bat` budgets separately and applies the lowest non-zero active budget instead of stalling at 600 mW. Vendor charger patches (`0001`, `0002`, `0005`) report dual-cell 4500 mAh (`4500000` µAh) via `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (bounded to 100–20000 mAh with 4500 mAh fallback), expose real FCC (`charge_counter`) and `cycle_count`, and enable `smart_chg_soh_support`.
 
 In userspace, `power_sync.sh` binds ColorOS power tiles to `sched_power_profile` via Toybox `inotifyd` (`:cy` event filter) and isolates Bluetooth audio threads, MediaTek BT HAL, and dynamically resolved BTIF/BTCVSD IRQs on Little cores 0–3. `service.sh` stops MediaTek/ColorOS debuggers while keeping `oiface` active. See [`userspace/README.md`](userspace/README.md).
 
@@ -116,7 +116,7 @@ In userspace, `power_sync.sh` binds ColorOS power tiles to `sched_power_profile`
 
 RNDIS is disabled (`CONFIG_USB_CONFIGFS_RNDIS=n`) in favor of CDC NCM (`CONFIG_USB_CONFIGFS_NCM=y`, `CONFIG_USB_NET_CDC_NCM=y`), aliased to `rndis` in `f_ncm.c` so stock `init.rc` scripts work unmodified. `u_ether.c` frees `req->context` or `req->buf` on disconnect when `dev->port_usb` is NULL; `f_ncm.c` clears `ncm->netdev` with `WRITE_ONCE` and cancels `task_timer` safely across `ncm_disable()`, `ncm_set_alt()`, and `ncm_unbind()`.
 
-Default TCP congestion control is `cubic` (`CONFIG_TCP_CONG_BBR=y` and `CONFIG_TCP_CONG_WESTWOOD=y` also built in) over `fq_codel` (`CONFIG_NET_SCH_FQ=y` and `CONFIG_NET_SCH_CAKE=y` available). The kernel builds in `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, `TTL`/`HL` mangle targets, and `nf_tables` with flow offload (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). SMB3/CIFS (`CONFIG_CIFS=y`) is enabled; `CONFIG_NFS_FS` stays off for Android 13 VINTF compatibility.
+Default TCP congestion control is `cubic` (`CONFIG_TCP_CONG_BBR=y` and `CONFIG_TCP_CONG_WESTWOOD=y` also built in) over `fq_codel` (`CONFIG_NET_SCH_FQ=y` and `CONFIG_NET_SCH_CAKE=y` available). The kernel builds in `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, `TTL`/`HL` mangle targets, and `nf_tables` with flow offload and extended expressions (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NFT_DUP_IPV4=y`, `CONFIG_NFT_DUP_IPV6=y`, `CONFIG_NFT_DUP_NETDEV=y`, `CONFIG_NFT_FWD_NETDEV=y`, `CONFIG_NFT_OSF=y`, `CONFIG_NFT_TUNNEL=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). SMB3/CIFS (`CONFIG_CIFS=y`) is enabled; `CONFIG_NFS_FS` stays off for Android 13 VINTF compatibility.
 
 ```bash
 # Example: pin outbound TTL/HL to 64 or mount an SMB3 share
@@ -129,7 +129,7 @@ su -c mount -t cifs //192.168.1.100/Data /mnt/share -o username=user,password=pa
 
 Namespace and cgroup options include `PID_NS`, `NET_NS`, `IPC_NS`, `UTS_NS`, `CGROUP_DEVICE`, `CGROUP_FREEZER`, `CGROUP_PIDS`, `CFS_BANDWIDTH`, `CGROUP_NET_CLASSID`, `VETH`, `BRIDGE`, `BRIDGE_NETFILTER`, `MACVLAN`, `NETFILTER_XT_MATCH_ADDRTYPE`, `SYSVIPC`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_SET`, `NETFILTER_XT_TARGET_LOG`, `NETFILTER_XT_TARGET_CHECKSUM`, `AUTOFS_FS`, `FANOTIFY`, and `USER_NS`, with `CGRP_ROOT_NOPREFIX` prefixed symlinks in `kernel/cgroup/cgroup.c` for native Droidspaces, LXC, Docker, and Podman support (systemd ≤ 257). `CONFIG_SYSVIPC` and `CONFIG_IP6_NF_NAT` stay built in and active at runtime, while masked in `/proc/config.gz` (`kernel/Makefile`) to satisfy Android 13 VINTF (`target-level="5"`) without a userspace VINTF module. `create_user_ns()` and `unshare_userns()` in `kernel/user_namespace.c` require `CAP_SYS_ADMIN` in the current user namespace and return `-EPERM` to unprivileged callers. `CONFIG_IPVLAN`, `CONFIG_NET_L3_MASTER_DEV`, and `CONFIG_CGROUP_NET_PRIO` are kept off because enabling them shifts `net_device.dev_addr` away from the MediaTek KABI offset of 752 bytes, and `CONFIG_FHANDLE` stays off for VINTF.
 
-UFS 3.1 on MT6893 runs single-queue (`use_blk_mq = false` in `drivers/scsi/ufs/ufshcd.c`) with the `noop` I/O scheduler (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) and writeback throttling (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), paired with `service.sh` queue parameters (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). Kernel VM defaults set `vm_swappiness=100` and `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` is disabled.
+UFS 3.1 on MT6893 runs single-queue (`use_blk_mq = false` in `drivers/scsi/ufs/ufshcd.c`) with the `noop` I/O scheduler (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) and writeback throttling (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), paired with `service.sh` queue parameters (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). Kernel VM defaults set `vm_swappiness=100` and `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` is disabled. Zram (`zcomp.c`) offers `lzo`, `lzo-rle` (with ARM64 64-bit fast paths), `lz4` (v1.10.0 backport), `lz4hc`, `lz4kd` (cleaned non-delta 4 KB core, `CONFIG_CRYPTO_LZ4KD=y`), and `zstd` (with null-base UB fixes), enforces full-page output on decompress, and ships a self-contained host ASan/UBSan harness at `tools/testing/neocore/zram_algos_test.c`.
 
 #### Audio, USB peripherals, and loadable `.ko` modules
 

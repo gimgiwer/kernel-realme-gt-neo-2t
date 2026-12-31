@@ -2,6 +2,25 @@
 
 [🇺🇸 English](CHANGELOG.md) | [🇷🇺 Русский](CHANGELOG-ru.md) | [🇨🇳 中文](CHANGELOG-zh.md) | [🇮🇩 Bahasa Indonesia](CHANGELOG-id.md)
 
+## [Unreleased]
+
+### Compression (zram) and networking
+- Backport `lzo-rle` and ARM64 64-bit LZO fast paths with Crypto API `dst` bounds enforcement and `ir < limit` zero-scanner guard.
+- Add cleaned non-delta `lz4kd` 4 KB compressor (`CONFIG_CRYPTO_LZ4KD=y`) with non-overlapping `memcpy` UB fix, short-offset decode fast path, and `dst` bounds checks.
+- Backport LZ4 v1.10.0 compressor/decompressor (`lib/lz4/lz4_v110.*`).
+- Fix `zstd` null-base UB (`lib/zstd/compress.c`) and require full `PAGE_SIZE` output in `zcomp_decompress()`.
+- Add self-contained host ASan/UBSan test harness (`tools/testing/neocore/zram_algos_test.c` and `zram_shim/`).
+- Enable missing `nf_tables` expressions in `arch/arm64/configs/custom_rmx3357.config` (`CONFIG_NFT_DUP_IPV4`, `CONFIG_NFT_DUP_IPV6`, `CONFIG_NFT_DUP_NETDEV`, `CONFIG_NFT_FWD_NETDEV`, `CONFIG_NFT_OSF`, `CONFIG_NFT_TUNNEL`).
+
+### KernelSU-Next, SuSFS, display, touchpanel, and power
+- Gate `susfs_spoof_uname()` behind the `susfs_uname_spoof_active` static branch in `sys_newuname()`; serialize `selinux_hide_enabled` and initialize `fake_status` before first substitute; report `init.rc` suffix in `newfstat`.
+- Backport `close_range` for ARM64/compat; harden MM reclaim, namespace helpers, MTK DRM GCE client sharing, nanohub, `mtk-vcodec`, `imgsensor` regulator, `imx355`, infrared OC/power work cancellation, and `oplus_connectivity_sla` / `oplus_score` UID lock checks.
+- Tune per-cluster `schedutil` rate delays (`1000-2000-3000`/`15-10-10`, `1000-2000-2500`/`15-10-10`, `500-1500-2000`/`15-12-12`, `250-250-250`/`30-30-30`), guard PPM core parking, cap boost floor, and add `set_ui_ctrl` stub.
+- Add `FLASH_IOC_SET_TORCH_RAW` 31-step MT6360 torch control, dual-ALS ambient gating, dark-room soft-start, PT low-power cap enforcement across torch paths, and serialized strobe/torch error handling.
+- Add warm `ON->DOZE` fast path and `DISPLAY_P3` `lcm_color_mode` / `seed_mode` handling on `ams643ye01`; support soft touch waveform shaping on AW8697 0832.
+- Keep Android configfs USB devices alive through gadget teardown; add `0005-vendor-charger-real-fcc-and-cycle-count.patch` and `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
+- Hand boot tuning and profile sync to `/system_ext/bin/neocore-power-sync` when declared in `init.rmx3357_defaults.rc`; read `sched_power_profile` with `cat` in mksh `power_sync.sh`.
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next, BakaSU, and SuSFS

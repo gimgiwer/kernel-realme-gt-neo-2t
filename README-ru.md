@@ -61,7 +61,7 @@
    fastboot reboot
    ```
    Установите [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), прошейте `rmx3357-neocore-companion.zip` в менеджере (описание модуля в [`userspace/README-ru.md`](userspace/README-ru.md)) и ещё раз перезагрузите смартфон.
-4. Аппаратный безопасный режим — если установленный модуль мешает загрузке, нажмите **кнопку уменьшения громкости** (`KEY_VOLUMEDOWN`) три раза подряд во время старта. Драйвер ввода (`drivers/input/input.c`) перехватит нажатия и отключит загрузку модулей на этот запуск.
+4. Аппаратный безопасный режим — если установленный модуль мешает загрузке, нажмите **кнопку уменьшения громкости** (`KEY_VOLUMEDOWN`) три раза подряд во время старта. Драйвер ввода (`drivers/input/input.c` → `ksu_handle_input_handle_event()` в `KernelSU-Next/kernel/runtime/ksud_integration.c`) перехватит нажатия и отключит загрузку модулей на этот запуск.
 5. Откат на стоковое ядро:
    ```bash
    adb reboot bootloader
@@ -79,7 +79,7 @@ SuSFS 1.5.5 (`fs/susfs.c`) отвечает за сокрытие в VFS для 
 
 За скрытие дентри и каталогов отвечают `__d_lookup_rcu()` в `fs/dcache.c` (пропускает индексные дескрипторы с флагом `INODE_STATE_SUS_PATH` внутри RCU-секции) и `susfs_sus_ino_for_filldir64()` при чтении каталогов. Монтирования с `DEFAULT_SUS_MNT_ID` (`susfs_mnt_alloc_id`) вырезаются из `/proc/mounts`, `/proc/mountinfo`, `/proc/mountstats` и `/proc/[pid]/fdinfo/`. Вызов `vfs_statfs()` в `fs/statfs.c` поднимается по `mnt_parent` выше скрытых монтирований через `legitimize_mnt()` под `rcu_read_lock()`.
 
-Для подмены метаданных, карт памяти и procfs используются RCU-таблицы `sus_path`, `sus_kstat` и `open_redirect`; подмена `dev`/`ino` в `/proc/[pid]/maps` через `susfs_sus_ino_for_show_map_vma()`; фильтр `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, убирает символы `ksu_`, `susfs_`, `ksud`); подмена `sys_newuname` через `susfs_spoof_uname()` под `susfs_uname_spin_lock`; RCU-защищённая подмена `cmdline`/`bootconfig` (`fs/proc/cmdline.c`).
+Для подмены метаданных, карт памяти и procfs используются RCU-таблицы `sus_path`, `sus_kstat` и `open_redirect`; подмена `dev`/`ino` в `/proc/[pid]/maps` через `susfs_sus_ino_for_show_map_vma()`; фильтр `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, убирает символы `ksu_`, `susfs_`, `ksud`); подмена `sys_newuname` через `susfs_spoof_uname()` (через static branch `susfs_uname_spoof_active` под `susfs_uname_spin_lock`); RCU-защищённая подмена `cmdline`/`bootconfig` (`fs/proc/cmdline.c`).
 
 Для оверлеев модулей и Zygisk подходят [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) и [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
@@ -89,10 +89,10 @@ SuSFS 1.5.5 (`fs/susfs.c`) отвечает за сокрытие в VFS для 
 
 | ID | Профиль | Little (ядра 0–3) | Mid (ядра 4–6) | Prime (ядро 7) | Задержки (up / down L-M-P) | Примечания |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| `0` | Суперэнергосбережение | 1.625 ГГц @ 906 мВ | Отключены через PPM (лимит 1.855 ГГц @ 900 мВ) | 1.998 ГГц @ 875 мВ | 1000 мкс / 20-20-30 мс | Средний кластер отключён через `mt_ppm_forcelimit_cpu_core`; запас GPU 10% (`10`/`100`); тач 180 Гц. |
-| `1` | Энергосбережение | 1.625 ГГц @ 906 мВ | 1.985 ГГц @ 950 мВ | 2.141 ГГц @ 900 мВ | 1000 мкс / 20-30-30 мс | Активны все 8 ядер; запас GPU 10% (`10`/`100`); тач 360 Гц. |
-| `2` | Баланс *(по умолчанию)* | 1.800 ГГц @ 950 мВ | 2.354 ГГц @ 1000 мВ | 2.463 ГГц @ 956 мВ | 500 мкс / 20-20-30 мс | Основной режим; запас GPU 15% (`15`/`150`); тач 360 Гц. |
-| `3` | Режим GT | 2.000 ГГц (без лимита) | 2.600 ГГц (без лимита) | 3.000 ГГц (без лимита) | 250 мкс / 30-30-30 мс | Лимиты сняты (`0` в таблице); запас GPU 15% (`15`/`150`); тач 360 Гц. |
+| `0` | Суперэнергосбережение | 1.625 ГГц @ 906.25 мВ | Отключены через PPM (лимит 1.855 ГГц @ 893.75 мВ) | 1.998 ГГц @ 875 мВ | 1000-2000-3000 мкс / 15-10-10 мс | Средний кластер отключён через `mt_ppm_forcelimit_cpu_core`; запас GPU 10% (`10`/`100`); тач 180 Гц. |
+| `1` | Энергосбережение | 1.625 ГГц @ 906.25 мВ | 1.985 ГГц @ 918.75 мВ | 2.141 ГГц @ 900 мВ | 1000-2000-2500 мкс / 15-10-10 мс | Активны все 8 ядер; запас GPU 10% (`10`/`100`); тач 360 Гц. |
+| `2` | Баланс *(по умолчанию)* | 1.800 ГГц @ 950 мВ | 2.354 ГГц @ 1000 мВ | 2.463 ГГц @ 956.25 мВ | 500-1500-2000 мкс / 15-12-12 мс | Основной режим; запас GPU 15% (`15`/`150`); тач 360 Гц. |
+| `3` | Режим GT | 2.000 ГГц (без лимита) | 2.600 ГГц (без лимита) | 3.000 ГГц (без лимита) | 250-250-250 мкс / 30-30-30 мс | Лимиты сняты (`0` в таблице); запас GPU 15% (`15`/`150`); тач 360 Гц. |
 
 Переключение профиля вручную из root-оболочки:
 ```bash
@@ -102,11 +102,11 @@ su -c sysctl -w kernel.sched_power_profile=2
 
 #### Тач-буст, таймер 360 Гц и защита от просадок
 
-`drivers/input/input.c` запускает 35-мс EAS-буст на событиях `EV_ABS` (`BTN_TOUCH` или `INPUT_PROP_DIRECT`) с атомарным дебаунсом 60 мс (`atomic_long_cmpxchg()`) и учётом владения под `touch_boost_lock`, чтобы не сбрасывать активный буст от вендорного ORMS. Патч тачскрина `0003-vendor-touchpanel-persist-360hz-on-resume.patch` хранит `high_frame_value` под `ts->mutex` и восстанавливает его после сна (360 Гц в профилях 1–3, 180 Гц в профиле 0).
+`drivers/input/input.c` запускает 35-мс EAS-буст на событиях `EV_ABS` (`BTN_TOUCH` или `INPUT_PROP_DIRECT`) с атомарным дебаунсом 60 мс (`atomic_long_cmpxchg()`) и учётом владения под `touch_boost_lock`, чтобы не сбрасывать активный буст от вендорного ORMS. Патч тачскрина `0003-vendor-touchpanel-persist-360hz-on-resume.patch` хранит `high_frame_value` под `ts->mutex` и восстанавливает его после сна (360 Гц в профилях 1–3, 180 Гц в профиле 0), а `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch` повторно применяет `high_frame_value` при записи игрового режима и выводит регистры FT3518 `0x88`/`0x8A`.
 
 При `CONFIG_HZ=360` период тика составляет $1000 / 360 \approx 2.777\text{ мс}$, что даёт ровно 3 тика на кадр 120 Гц (8.333 мс) и 6 тиков на кадр 60 Гц (16.666 мс). В `kernel/sched/rt.c` параметр `sysctl_sched_rr_timeslice` пересчитан через `(MSEC_PER_SEC * RR_TIMESLICE) / HZ` (100 мс при 360 Гц).
 
-Контроллер MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) срабатывает при `bat_percent_limit=15` для защиты от просадки ниже 3.4 В и отключается выше 18%, при подключении зарядки или записи `0` в `bat_percent_limit` (`bat_percent_notify_spinlock` предотвращает пропуск перехода `LEVEL_1 -> LEVEL_0`). В `mtk_ppm_policy_pwr_thro.c` бюджеты `bat_per`, `bat_oc` и `low_bat` ведутся раздельно и выбирается минимальный ненулевой активный лимит вместо жёсткого сброса к 600 мВт. Патчи зарядки (`0001`, `0002`) отдают паспортную ёмкость 4500 мА·ч (`4500000` мкА·ч) через `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (проверка диапазона 100–20000 мА·ч с откатом на 4500 мА·ч) и включают `smart_chg_soh_support`.
+Контроллер MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) срабатывает при `bat_percent_limit=15` для защиты от просадки ниже 3.4 В и отключается при ≥ 18%, при подключении зарядки или записи `0` в `bat_percent_limit` (`bat_percent_notify_spinlock` предотвращает пропуск перехода `LEVEL_1 -> LEVEL_0`). В `mtk_ppm_policy_pwr_thro.c` бюджеты `bat_per`, `bat_oc` и `low_bat` ведутся раздельно и выбирается минимальный ненулевой активный лимит вместо жёсткого сброса к 600 мВт. Патчи зарядки (`0001`, `0002`, `0005`) отдают паспортную ёмкость 4500 мА·ч (`4500000` мкА·ч) через `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (проверка диапазона 100–20000 мА·ч с откатом на 4500 мА·ч), отдают реальную FCC (`charge_counter`) и `cycle_count`, а также включают `smart_chg_soh_support`.
 
 В пространстве пользователя `power_sync.sh` связывает режимы питания ColorOS с `sched_power_profile` через Toybox `inotifyd` (фильтр `:cy`) и переносит потоки Bluetooth-аудио, MediaTek BT HAL и динамически найденные IRQ BTIF/BTCVSD на малые ядра 0–3. Скрипт `service.sh` останавливает отладочные службы MediaTek/ColorOS, оставляя `oiface` активным. Подробности в [`userspace/README-ru.md`](userspace/README-ru.md).
 
@@ -116,7 +116,7 @@ su -c sysctl -w kernel.sched_power_profile=2
 
 Протокол RNDIS отключён (`CONFIG_USB_CONFIGFS_RNDIS=n`) и заменён на CDC NCM (`CONFIG_USB_CONFIGFS_NCM=y`, `CONFIG_USB_NET_CDC_NCM=y`) с псевдонимом `rndis` в `f_ncm.c` для совместимости со штатным `init.rc`. В `u_ether.c` освобождаются `req->context` и `req->buf` при отключении, если `dev->port_usb` равен NULL; в `f_ncm.c` безопасно очищается `ncm->netdev` через `WRITE_ONCE` и отменяется `task_timer` в `ncm_disable()`, `ncm_set_alt()` и `ncm_unbind()`.
 
-По умолчанию выбран алгоритм перегрузки `cubic` (также вкомпилированы `bbr` и `westwood`) и дисциплина очередей `fq_codel` (доступны `fq` и `cake`). Включены встроенный `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, таргеты `TTL`/`HL` и стек `nf_tables` с flow offload (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). Включён `CONFIG_CIFS=y` для SMB3; `CONFIG_NFS_FS` отключён для совместимости с Android 13 VINTF.
+По умолчанию выбран алгоритм перегрузки `cubic` (также вкомпилированы `bbr` и `westwood`) и дисциплина очередей `fq_codel` (доступны `fq` и `cake`). Включены встроенный `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, таргеты `TTL`/`HL` и стек `nf_tables` с flow offload и расширенными выражениями (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NFT_DUP_IPV4=y`, `CONFIG_NFT_DUP_IPV6=y`, `CONFIG_NFT_DUP_NETDEV=y`, `CONFIG_NFT_FWD_NETDEV=y`, `CONFIG_NFT_OSF=y`, `CONFIG_NFT_TUNNEL=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). Включён `CONFIG_CIFS=y` для SMB3; `CONFIG_NFS_FS` отключён для совместимости с Android 13 VINTF.
 
 ```bash
 # Пример: фиксация исходящего TTL/HL на 64 или монтирование SMB3
@@ -129,7 +129,7 @@ su -c mount -t cifs //192.168.1.100/Data /mnt/share -o username=user,password=pa
 
 Включены `PID_NS`, `NET_NS`, `IPC_NS`, `UTS_NS`, `CGROUP_DEVICE`, `CGROUP_FREEZER`, `CGROUP_PIDS`, `CFS_BANDWIDTH`, `CGROUP_NET_CLASSID`, `VETH`, `BRIDGE`, `BRIDGE_NETFILTER`, `MACVLAN`, `NETFILTER_XT_MATCH_ADDRTYPE`, `SYSVIPC`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_SET`, `NETFILTER_XT_TARGET_LOG`, `NETFILTER_XT_TARGET_CHECKSUM`, `AUTOFS_FS`, `FANOTIFY` и `USER_NS`, и симлинки с префиксом для `CGRP_ROOT_NOPREFIX` в `kernel/cgroup/cgroup.c` для работы Droidspaces, LXC, Docker и Podman (systemd ≤ 257). `CONFIG_SYSVIPC` и `CONFIG_IP6_NF_NAT` вшиты и работают в рантайме, но скрыты в `/proc/config.gz` (`kernel/Makefile`), чтобы пройти Android 13 VINTF (`target-level="5"`) без отдельного юзерспейс-модуля. В `kernel/user_namespace.c` функции `create_user_ns()` и `unshare_userns()` требуют `CAP_SYS_ADMIN` в текущем пространстве имён и возвращают `-EPERM` непривилегированным процессам. Опции `CONFIG_IPVLAN`, `CONFIG_NET_L3_MASTER_DEV` и `CONFIG_CGROUP_NET_PRIO` отключены, так как они сдвигают смещение `net_device.dev_addr` (752 байта) в KABI MediaTek, а `CONFIG_FHANDLE` отключён ради VINTF.
 
-Контроллер UFS 3.1 на MT6893 работает в одноочередном режиме (`use_blk_mq = false` в `drivers/scsi/ufs/ufshcd.c`) с планировщиком `noop` (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) и троттлингом обратной записи (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), а `service.sh` выставляет параметры очереди (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). В ядре по умолчанию заданы `vm_swappiness=100` и `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` отключён.
+Контроллер UFS 3.1 на MT6893 работает в одноочередном режиме (`use_blk_mq = false` в `drivers/scsi/ufs/ufshcd.c`) с планировщиком `noop` (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) и троттлингом обратной записи (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), а `service.sh` выставляет параметры очереди (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). В ядре по умолчанию заданы `vm_swappiness=100` и `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` отключён. В zram (`zcomp.c`) доступны `lzo`, `lzo-rle` (с 64-битными быстрыми путями ARM64), `lz4` (бэкпорт v1.10.0), `lz4hc`, `lz4kd` (очищенное 4 КБ ядро без дельты, `CONFIG_CRYPTO_LZ4KD=y`) и `zstd` (с исправлениями UB при нулевой базе); при распаковке проверяется полный размер страницы, а в `tools/testing/neocore/zram_algos_test.c` добавлен автономный ASan/UBSan-стенд для хоста.
 
 #### Звук, USB-периферия и загружаемые модули `.ko`
 

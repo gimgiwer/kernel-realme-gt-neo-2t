@@ -43,7 +43,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Post-boot service (`service.sh`)
 
-`service.sh` waits for `sys.boot_completed=1` plus 5 seconds, runs one-shot system configuration, invokes `power_sync.sh --sync-bt`, and starts `power_sync.sh` in the background if not already running:
+If the embedded daemon `/system_ext/bin/neocore-power-sync` is executable and `service neocore_power_sync ` is declared in `/system_ext/etc/init/init.rmx3357_defaults.rc`, `service.sh` exits immediately and lets the embedded daemon own boot tuning and profile sync. Otherwise, `service.sh` waits for `sys.boot_completed=1` plus 5 seconds, seeds GED margins if Balanced/GT is active, starts `power_sync.sh --boot-ready` in the background, runs one-shot system configuration, and invokes `power_sync.sh --sync-bt`:
 
 - Stops MediaTek and ColorOS loggers (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), disables `persist.sys.hans.enable`, `sys.hans.enable`, and `persist.vendor.aee.log.status`, and silences `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Keeps `oiface` running for game frame pacing and GPU DVFS.
 - Enables VFS link protections (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) and sets `/proc/config.gz` to `root:system` with mode `0440`.
@@ -52,7 +52,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Power and Bluetooth affinity daemon (`power_sync.sh`)
 
-`power_sync.sh` watches `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) and `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) through Toybox `inotifyd` with `:cy` (`close_write` / `moved_to`) masks. Using `:cy` stops read-loop re-triggers when querying Android `settings`. If `inotifyd` is unavailable, the script performs a one-shot sync and exits; if watched directories are missing or `inotifyd` exits faster than 10 seconds, it backs off from 2 to 32 seconds (64 s cap) and stops on the 6th consecutive fast failure.
+If `/system_ext/bin/neocore-power-sync` is executable, `power_sync.sh` exits when `service neocore_power_sync ` is present in `/system_ext/etc/init/init.rmx3357_defaults.rc` (except for `--sync-bt`) or executes `/system_ext/bin/neocore-power-sync "$@"`. In shell fallback mode, `power_sync.sh` watches `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) and `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) through Toybox `inotifyd` with `:cy` (`close_write` / `moved_to`) masks. Using `:cy` stops read-loop re-triggers when querying Android `settings`. If `inotifyd` is unavailable, the script performs a one-shot sync and exits; if watched directories are missing or `inotifyd` exits faster than 10 seconds, it sleeps 2, 4, 8, 16, and 32 seconds between retries and stops on the 6th consecutive fast failure.
 
 Debounce timestamps and cached profile state live in `/dev/.power_sync_last` and `/dev/.power_sync_deferred` instead of `/dev/cpuset`, where cgroupfs forbids arbitrary regular files. The kernel applies the PPM limits when the profile changes.
 

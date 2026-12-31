@@ -61,7 +61,7 @@ Buka kunci bootloader dan cadangkan `boot.img` bawaan sebelum melakukan flashing
    fastboot reboot
    ```
    Pasang [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` dari dalam manajer (dokumentasi modul ada di [`userspace/README-id.md`](userspace/README-id.md)), lalu reboot sekali lagi.
-4. Mode aman perangkat keras — jika ada modul menyebabkan bootloop, tekan **Volume Bawah** (`KEY_VOLUMEDOWN`) tiga kali saat proses boot. Driver input (`drivers/input/input.c`) akan mencegat urutan tersebut dan menonaktifkan pemuatan modul untuk boot itu.
+4. Mode aman perangkat keras — jika ada modul menyebabkan bootloop, tekan **Volume Bawah** (`KEY_VOLUMEDOWN`) tiga kali saat proses boot. Driver input (`drivers/input/input.c` → `ksu_handle_input_handle_event()` di `KernelSU-Next/kernel/runtime/ksud_integration.c`) akan mencegat urutan tersebut dan menonaktifkan pemuatan modul untuk boot itu.
 5. Rollback ke kernel bawaan:
    ```bash
    adb reboot bootloader
@@ -79,7 +79,7 @@ SuSFS 1.5.5 (`fs/susfs.c`) menangani penyembunyian VFS bagi proses bertanda `TAS
 
 Penyembunyian dentry dan direktori mengandalkan `__d_lookup_rcu()` di `fs/dcache.c` yang melewati inode `INODE_STATE_SUS_PATH` di dalam bagian kritis RCU, serta `susfs_sus_ino_for_filldir64()`. Mount ber-ID `DEFAULT_SUS_MNT_ID` (`susfs_mnt_alloc_id`) disembunyikan dari `/proc/mounts`, `/proc/mountinfo`, `/proc/mountstats`, dan `/proc/[pid]/fdinfo/`. Pada `fs/statfs.c`, `vfs_statfs()` menelusuri `mnt_parent` melewati mount tersembunyi melalui `legitimize_mnt()` di bawah `rcu_read_lock()`.
 
-Penyembunyian metadata, map, dan procfs menggunakan tabel hash RCU `sus_path`, `sus_kstat`, dan `open_redirect`; spoofing `dev`/`ino` `/proc/[pid]/maps` via `susfs_sus_ino_for_show_map_vma()`; filter `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, menghapus `ksu_`, `susfs_`, dan `ksud`); `susfs_spoof_uname()`; serta spoofing `cmdline`/`bootconfig` yang dilindungi RCU (`fs/proc/cmdline.c`).
+Penyembunyian metadata, map, dan procfs menggunakan tabel hash RCU `sus_path`, `sus_kstat`, dan `open_redirect`; spoofing `dev`/`ino` `/proc/[pid]/maps` via `susfs_sus_ino_for_show_map_vma()`; filter `kallsyms` (`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`, menghapus `ksu_`, `susfs_`, dan `ksud`); `susfs_spoof_uname()` (dijaga static branch `susfs_uname_spoof_active` di bawah `susfs_uname_spin_lock`); serta spoofing `cmdline`/`bootconfig` yang dilindungi RCU (`fs/proc/cmdline.c`).
 
 Untuk overlay modul systemless dan Zygisk, gunakan [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount) (`disable_umount = true`) dan [NeoZygisk](https://github.com/JingMatrix/NeoZygisk).
 
@@ -89,10 +89,10 @@ Pada realme UI bawaan, `schedutil` MediaTek sering mendorong inti Cortex-A78 ke 
 
 | ID | Profil | Little (CPU 0–3) | Mid (CPU 4–6) | Prime (CPU 7) | Batas laju (naik / turun L-M-P) | Catatan |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| `0` | Super Hemat Daya | 1.625 GHz @ 906 mV | Offline via PPM (batas 1.855 GHz @ 900 mV) | 1.998 GHz @ 875 mV | 1000 µs / 20-20-30 ms | Cluster mid dikendalikan `mt_ppm_forcelimit_cpu_core`; margin GPU 10% (`10`/`100`); sentuh 180 Hz. |
-| `1` | Hemat Daya | 1.625 GHz @ 906 mV | 1.985 GHz @ 950 mV | 2.141 GHz @ 900 mV | 1000 µs / 20-30-30 ms | Seluruh 8 inti aktif; margin GPU 10% (`10`/`100`); sentuh 360 Hz. |
-| `2` | Seimbang *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956 mV | 500 µs / 20-20-30 ms | Standar harian; margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
-| `3` | Mode GT | 2.000 GHz (tanpa batas) | 2.600 GHz (tanpa batas) | 3.000 GHz (tanpa batas) | 250 µs / 30-30-30 ms | Tanpa batas cluster (`0` di tabel); margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
+| `0` | Super Hemat Daya | 1.625 GHz @ 906.25 mV | Offline via PPM (batas 1.855 GHz @ 893.75 mV) | 1.998 GHz @ 875 mV | 1000-2000-3000 µs / 15-10-10 ms | Cluster mid dikendalikan `mt_ppm_forcelimit_cpu_core`; margin GPU 10% (`10`/`100`); sentuh 180 Hz. |
+| `1` | Hemat Daya | 1.625 GHz @ 906.25 mV | 1.985 GHz @ 918.75 mV | 2.141 GHz @ 900 mV | 1000-2000-2500 µs / 15-10-10 ms | Seluruh 8 inti aktif; margin GPU 10% (`10`/`100`); sentuh 360 Hz. |
+| `2` | Seimbang *(default)* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956.25 mV | 500-1500-2000 µs / 15-12-12 ms | Standar harian; margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
+| `3` | Mode GT | 2.000 GHz (tanpa batas) | 2.600 GHz (tanpa batas) | 3.000 GHz (tanpa batas) | 250-250-250 µs / 30-30-30 ms | Tanpa batas cluster (`0` di tabel); margin GPU 15% (`15`/`150`); sentuh 360 Hz. |
 
 Mengganti profil secara manual dari shell root:
 ```bash
@@ -102,11 +102,11 @@ su -c sysctl -w kernel.sched_power_profile=2
 
 #### Touch boost, timer harmonik, dan kontrol brownout
 
-`drivers/input/input.c` memicu boost EAS 35 ms pada event `EV_ABS` (`BTN_TOUCH` atau `INPUT_PROP_DIRECT`) dengan debounce 60 ms `atomic_long_cmpxchg()` dan pelacakan kepemilikan di bawah `touch_boost_lock` agar boost ORMS vendor tidak dibersihkan terlalu cepat. Patch layar sentuh `0003-vendor-touchpanel-persist-360hz-on-resume.patch` menyimpan `high_frame_value` di bawah `ts->mutex` dan menerapkannya kembali saat bangun (360 Hz di Profil 1–3, 180 Hz di Profil 0).
+`drivers/input/input.c` memicu boost EAS 35 ms pada event `EV_ABS` (`BTN_TOUCH` atau `INPUT_PROP_DIRECT`) dengan debounce 60 ms `atomic_long_cmpxchg()` dan pelacakan kepemilikan di bawah `touch_boost_lock` agar boost ORMS vendor tidak dibersihkan terlalu cepat. Patch layar sentuh `0003-vendor-touchpanel-persist-360hz-on-resume.patch` menyimpan `high_frame_value` di bawah `ts->mutex` dan menerapkannya kembali saat bangun (360 Hz di Profil 1–3, 180 Hz di Profil 0), serta `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch` menjaga `high_frame_value` saat penulisan mode game dan mencetak register FT3518 `0x88`/`0x8A`.
 
 Dengan `CONFIG_HZ=360`, interval tick adalah $1000 / 360 \approx 2.777\text{ ms}$, tepat membagi frame 120 Hz (8,333 ms, 3 tick) dan frame 60 Hz (16,666 ms, 6 tick). `kernel/sched/rt.c` mengatur `sysctl_sched_rr_timeslice = (MSEC_PER_SEC * RR_TIMESLICE) / HZ` (100 ms pada 360 Hz).
 
-PMIC MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) aktif pada `bat_percent_limit=15` untuk mencegah penurunan tegangan di bawah 3,4 V dan nonaktif di atas 18%, saat pengisi daya terpasang, atau saat `bat_percent_limit` diatur ke `0` (`bat_percent_notify_spinlock` mencegah terlewatnya transisi `LEVEL_0`). `mtk_ppm_policy_pwr_thro.c` melacak anggaran `bat_per`, `bat_oc`, dan `low_bat` secara terpisah dan memilih batas aktif non-nol terendah alih-alih tertahan di 600 mW. Patch pengisian daya (`0001`, `0002`) melaporkan kapasitas sel ganda 4500 mAh (`4500000` µAh) melalui `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (dibatasi 100–20000 mAh dengan cadangan 4500 mAh) serta mengaktifkan `smart_chg_soh_support`.
+PMIC MT6359/MT6359P DLPT (`pmic_throttling_dlpt.c`) aktif pada `bat_percent_limit=15` untuk mencegah penurunan tegangan di bawah 3,4 V dan nonaktif pada ≥ 18%, saat pengisi daya terpasang, atau saat `bat_percent_limit` diatur ke `0` (`bat_percent_notify_spinlock` mencegah terlewatnya transisi `LEVEL_0`). `mtk_ppm_policy_pwr_thro.c` melacak anggaran `bat_per`, `bat_oc`, dan `low_bat` secara terpisah dan memilih batas aktif non-nol terendah alih-alih tertahan di 600 mW. Patch pengisian daya (`0001`, `0002`, `0005`) melaporkan kapasitas sel ganda 4500 mAh (`4500000` µAh) melalui `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` (dibatasi 100–20000 mAh dengan cadangan 4500 mAh), menampilkan FCC nyata (`charge_counter`) dan `cycle_count`, serta mengaktifkan `smart_chg_soh_support`.
 
 Di userspace, `power_sync.sh` mengikat mode daya ColorOS ke `sched_power_profile` via Toybox `inotifyd` (filter `:cy`) dan memisahkan thread audio Bluetooth, HAL BT MediaTek, serta IRQ BTIF/BTCVSD ke inti Little 0–3. `service.sh` menghentikan logger debug MediaTek/ColorOS sembari mempertahankan `oiface`. Lihat [`userspace/README-id.md`](userspace/README-id.md).
 
@@ -116,7 +116,7 @@ Di userspace, `power_sync.sh` mengikat mode daya ColorOS ke `sched_power_profile
 
 RNDIS dinonaktifkan (`CONFIG_USB_CONFIGFS_RNDIS=n`) dan digantikan CDC NCM (`CONFIG_USB_CONFIGFS_NCM=y`, `CONFIG_USB_NET_CDC_NCM=y`) dengan alias `rndis` di `f_ncm.c` agar skrip `init.rc` bawaan tetap berjalan tanpa diubah. `u_ether.c` membebaskan `req->context` atau `req->buf` saat terputus ketika `dev->port_usb` bernilai NULL; `f_ncm.c` membersihkan `ncm->netdev` dengan `WRITE_ONCE` dan membatalkan `task_timer` secara aman di `ncm_disable()`, `ncm_set_alt()`, dan `ncm_unbind()`.
 
-Kontrol kongesti TCP default adalah `cubic` (`CONFIG_TCP_CONG_BBR=y` dan `CONFIG_TCP_CONG_WESTWOOD=y` juga tersedia) di atas `fq_codel` (`CONFIG_NET_SCH_FQ=y` dan `CONFIG_NET_SCH_CAKE=y` tersedia). Kernel menyertakan `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, target mangle `TTL`/`HL`, dan `nf_tables` dengan flow offload (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). SMB3/CIFS (`CONFIG_CIFS=y`) aktif; `CONFIG_NFS_FS` tetap nonaktif demi kompatibilitas Android 13 VINTF.
+Kontrol kongesti TCP default adalah `cubic` (`CONFIG_TCP_CONG_BBR=y` dan `CONFIG_TCP_CONG_WESTWOOD=y` juga tersedia) di atas `fq_codel` (`CONFIG_NET_SCH_FQ=y` dan `CONFIG_NET_SCH_CAKE=y` tersedia). Kernel menyertakan `CONFIG_WIREGUARD=y`, `CONFIG_NETFILTER_XT_TARGET_TPROXY=y`, target mangle `TTL`/`HL`, dan `nf_tables` dengan flow offload dan ekspresi tambahan (`CONFIG_NF_TABLES=y`, `CONFIG_NFT_NAT=y`, `CONFIG_NFT_MASQ=y`, `CONFIG_NFT_TPROXY=y`, `CONFIG_NFT_DUP_IPV4=y`, `CONFIG_NFT_DUP_IPV6=y`, `CONFIG_NFT_DUP_NETDEV=y`, `CONFIG_NFT_FWD_NETDEV=y`, `CONFIG_NFT_OSF=y`, `CONFIG_NFT_TUNNEL=y`, `CONFIG_NF_FLOW_TABLE=y`, `CONFIG_NFT_FLOW_OFFLOAD=y`). SMB3/CIFS (`CONFIG_CIFS=y`) aktif; `CONFIG_NFS_FS` tetap nonaktif demi kompatibilitas Android 13 VINTF.
 
 ```bash
 # Contoh: tetapkan TTL/HL keluar ke 64 atau mount share SMB3
@@ -129,7 +129,7 @@ su -c mount -t cifs //192.168.1.100/Data /mnt/share -o username=user,password=pa
 
 Opsi namespace dan cgroup mencakup `PID_NS`, `NET_NS`, `IPC_NS`, `UTS_NS`, `CGROUP_DEVICE`, `CGROUP_FREEZER`, `CGROUP_PIDS`, `CFS_BANDWIDTH`, `CGROUP_NET_CLASSID`, `VETH`, `BRIDGE`, `BRIDGE_NETFILTER`, `MACVLAN`, `NETFILTER_XT_MATCH_ADDRTYPE`, `SYSVIPC`, `IP6_NF_NAT`, `IP6_NF_TARGET_MASQUERADE`, `NETFILTER_XT_SET`, `NETFILTER_XT_TARGET_LOG`, `NETFILTER_XT_TARGET_CHECKSUM`, `AUTOFS_FS`, `FANOTIFY`, dan `USER_NS`, disertai symlink berawalan untuk `CGRP_ROOT_NOPREFIX` di `kernel/cgroup/cgroup.c` untuk dukungan Droidspaces, LXC, Docker, dan Podman (systemd ≤ 257). `CONFIG_SYSVIPC` dan `CONFIG_IP6_NF_NAT` tetap dibangun dan aktif saat runtime, tetapi disembunyikan di `/proc/config.gz` (`kernel/Makefile`) untuk memenuhi Android 13 VINTF (`target-level="5"`) tanpa modul VINTF userspace. `create_user_ns()` dan `unshare_userns()` di `kernel/user_namespace.c` mewajibkan `CAP_SYS_ADMIN` pada namespace pengguna saat ini dan mengembalikan `-EPERM` bagi pemanggil non-privilese. `CONFIG_IPVLAN`, `CONFIG_NET_L3_MASTER_DEV`, dan `CONFIG_CGROUP_NET_PRIO` tetap nonaktif agar tidak menggeser offset KABI MediaTek `net_device.dev_addr` (752 byte), sedangkan `CONFIG_FHANDLE` tetap nonaktif demi VINTF.
 
-UFS 3.1 pada MT6893 berjalan single-queue (`use_blk_mq = false` di `drivers/scsi/ufs/ufshcd.c`) dengan scheduler I/O `noop` (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) dan writeback throttling (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), dipadukan parameter antrean `service.sh` (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). Nilai default VM adalah `vm_swappiness=100` dan `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` dinonaktifkan.
+UFS 3.1 pada MT6893 berjalan single-queue (`use_blk_mq = false` di `drivers/scsi/ufs/ufshcd.c`) dengan scheduler I/O `noop` (`CONFIG_DEFAULT_NOOP=y`, `CONFIG_DEFAULT_IOSCHED="noop"`) dan writeback throttling (`CONFIG_BLK_WBT=y`, `CONFIG_BLK_WBT_SQ=y`, `CONFIG_BLK_WBT_MQ=y`), dipadukan parameter antrean `service.sh` (`nr_requests=256`, `read_ahead_kb=256`, `rq_affinity=1`, `nomerges=0`, `add_random=0`). Nilai default VM adalah `vm_swappiness=100` dan `watermark_scale_factor=150`; `CONFIG_ZRAM_WRITEBACK` dinonaktifkan. Zram (`zcomp.c`) mendukung `lzo`, `lzo-rle` (jalur cepat ARM64 64-bit), `lz4` (backport v1.10.0), `lz4hc`, `lz4kd` (inti 4 KB non-delta bersih, `CONFIG_CRYPTO_LZ4KD=y`), dan `zstd` (perbaikan UB basis null), memvalidasi ukuran halaman penuh saat dekompresi, serta menyertakan harness ASan/UBSan di `tools/testing/neocore/zram_algos_test.c`.
 
 #### Audio, periferal USB, dan modul `.ko`
 

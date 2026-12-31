@@ -4,7 +4,8 @@
  *
  * Host ASan/UBSan verification harness for lzo, lzo-rle, lz4, lz4kd, and zstd.
  * Build & run:
- *   clang -O2 -march=native -DCONFIG_64BIT -Wall -Wextra -Werror -fsanitize=address,undefined \
+ *   clang -O2 -march=native -DCONFIG_64BIT -Wall -Wextra -Werror \
+ *     -Wno-unused-function -Wno-declaration-after-statement -fsanitize=address,undefined \
  *     -Itools/testing/neocore/zram_shim -Ilib/lz4kd -include linux/kernel.h \
  *     tools/testing/neocore/zram_algos_test.c \
  *     lib/lz4kd/lz4kd_encode.c lib/lz4kd/lz4kd_decode.c \

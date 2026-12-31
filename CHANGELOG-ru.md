@@ -2,6 +2,25 @@
 
 [🇺🇸 English](CHANGELOG.md) | [🇷🇺 Русский](CHANGELOG-ru.md) | [🇨🇳 中文](CHANGELOG-zh.md) | [🇮🇩 Bahasa Indonesia](CHANGELOG-id.md)
 
+## [Unreleased]
+
+### Сжатие (zram) и сеть
+- Бэкпортированы `lzo-rle` и 64-битные быстрые пути ARM64 LZO с проверкой границ `dst` в Crypto API и защитой `ir < limit` в сканере нулей.
+- Добавлен очищенный 4 КБ компрессор `lz4kd` без дельты (`CONFIG_CRYPTO_LZ4KD=y`) с исправлением UB при перекрытии `memcpy`, быстрым путём декодирования коротких смещений и проверками `dst`.
+- Бэкпортированы компрессор и декомпрессор LZ4 v1.10.0 (`lib/lz4/lz4_v110.*`).
+- Исправлен UB при нулевой базе в `zstd` (`lib/zstd/compress.c`), в `zcomp_decompress()` добавлена проверка полного размера `PAGE_SIZE`.
+- Добавлен автономный хост-стенд ASan/UBSan (`tools/testing/neocore/zram_algos_test.c` и `zram_shim/`).
+- В `arch/arm64/configs/custom_rmx3357.config` включены выражения `nf_tables` (`CONFIG_NFT_DUP_IPV4`, `CONFIG_NFT_DUP_IPV6`, `CONFIG_NFT_DUP_NETDEV`, `CONFIG_NFT_FWD_NETDEV`, `CONFIG_NFT_OSF`, `CONFIG_NFT_TUNNEL`).
+
+### KernelSU-Next, SuSFS, экран, тачскрин и питание
+- Вызов `susfs_spoof_uname()` в `sys_newuname()` переведён на static branch `susfs_uname_spoof_active`; сериализован `selinux_hide_enabled` и инициализирован `fake_status` до первой подстановки; в `newfstat` возвращается суффикс `init.rc`.
+- Бэкпортирован `close_range` для ARM64/compat; усилены reclaim/namespace helpers, общий GCE-клиент MTK DRM, nanohub, `mtk-vcodec`, регуляторы `imgsensor`, `imx355`, отмена `infrared_power_work`/обработчик OC и блокировки проверок UID в `oplus_connectivity_sla` / `oplus_score`.
+- Настроены покластерные задержки `schedutil` (`1000-2000-3000`/`15-10-10`, `1000-2000-2500`/`15-10-10`, `500-1500-2000`/`15-12-12`, `250-250-250`/`30-30-30`), усилена защита парковки ядер PPM, ограничен минимум boost floor и добавлена заглушка `set_ui_ctrl`.
+- Добавлены `FLASH_IOC_SET_TORCH_RAW` (31 шаг фонарика MT6360), двойной ALS-фильтр Smart Torch, мягкий старт в темноте, единый PT-лимит мощности и сериализация ошибок torch/strobe.
+- Добавлены быстрый переход `ON->DOZE`, `DISPLAY_P3` `lcm_color_mode` и обработка `seed_mode` для `ams643ye01`; добавлена форма сигнала мягкого отклика для AW8697 0832.
+- Сохранена живучесть Android configfs USB-устройств при отключении gadget; добавлены патчи `0005-vendor-charger-real-fcc-and-cycle-count.patch` и `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
+- Передана синхронизация профилей встроенному демону `/system_ext/bin/neocore-power-sync` при его объявлении в `init.rmx3357_defaults.rc`; чтение `sched_power_profile` в `power_sync.sh` переведено на `cat` для mksh.
+
 ## [v2026.12.23] - 23.12.2026
 
 ### KernelSU-Next, BakaSU и SuSFS

@@ -61,7 +61,7 @@
    fastboot reboot
    ```
    安装 [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases)，在管理器中刷入 `rmx3357-neocore-companion.zip`（模块说明见 [`userspace/README-zh.md`](userspace/README-zh.md)），然后再次重启。
-4. 硬件安全模式——若某个模块导致无法开机，请在启动过程中连续按三次 **音量减**（`KEY_VOLUMEDOWN`）。输入驱动（`drivers/input/input.c`）会拦截该操作并在本次启动中禁用模块加载。
+4. 硬件安全模式——若某个模块导致无法开机，请在启动过程中连续按三次 **音量减**（`KEY_VOLUMEDOWN`）。输入驱动（`drivers/input/input.c` → `KernelSU-Next/kernel/runtime/ksud_integration.c` 中的 `ksu_handle_input_handle_event()`）会拦截该操作并在本次启动中禁用模块加载。
 5. 回滚至原厂内核：
    ```bash
    adb reboot bootloader
@@ -79,7 +79,7 @@ SuSFS 1.5.5（`fs/susfs.c`）为标记了 `TASK_STRUCT_NON_ROOT_USER_APP_PROC` �
 
 目录项与目录隐藏通过 `fs/dcache.c` 的 `__d_lookup_rcu()`（在 RCU 临界区内跳过 `INODE_STATE_SUS_PATH` inode）和 `susfs_sus_ino_for_filldir64()` 完成。带有 `DEFAULT_SUS_MNT_ID`（`susfs_mnt_alloc_id`）的挂载会从 `/proc/mounts`、`/proc/mountinfo`、`/proc/mountstats` 和 `/proc/[pid]/fdinfo/` 中隐藏；`fs/statfs.c` 的 `vfs_statfs()` 则在 `rcu_read_lock()` 下通过 `legitimize_mnt()` 沿 `mnt_parent` 跳过隐藏挂载。
 
-元数据、内存映射与 procfs 隐藏采用 RCU 保护的 `sus_path`、`sus_kstat` 和 `open_redirect` 哈希表；`/proc/[pid]/maps` 的 `dev`/`ino` 伪装由 `susfs_sus_ino_for_show_map_vma()` 实现；`kallsyms` 过滤（`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`）会剔除 `ksu_`、`susfs_` 与 `ksud` 符号；此外还包含 `susfs_spoof_uname()` 及 RCU 保护的 `cmdline`/`bootconfig` 伪装（`fs/proc/cmdline.c`）。
+元数据、内存映射与 procfs 隐藏采用 RCU 保护的 `sus_path`、`sus_kstat` 和 `open_redirect` 哈希表；`/proc/[pid]/maps` 的 `dev`/`ino` 伪装由 `susfs_sus_ino_for_show_map_vma()` 实现；`kallsyms` 过滤（`CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y`）会剔除 `ksu_`、`susfs_` 与 `ksud` 符号；此外还包含经 `susfs_uname_spoof_active` 静态分支快速路径保护的 `susfs_spoof_uname()`（`susfs_uname_spin_lock`）及 RCU 保护的 `cmdline`/`bootconfig` 伪装（`fs/proc/cmdline.c`）。
 
 如需无系统修改的模块叠加与 Zygisk，推荐使用 [Hybrid Mount](https://github.com/Hybrid-Mount/meta-hybrid_mount)（`disable_umount = true`）与 [NeoZygisk](https://github.com/JingMatrix/NeoZygisk)。
 
@@ -89,10 +89,10 @@ SuSFS 1.5.5（`fs/susfs.c`）为标记了 `TASK_STRUCT_NON_ROOT_USER_APP_PROC` �
 
 | 编号 | 模式 | 小核（CPU 0–3） | 中核（CPU 4–6） | 超大核（CPU 7） | 调频延迟（升 / 降 L-M-P） | 说明 |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| `0` | 超级省电 | 1.625 GHz @ 906 mV | 通过 PPM 离线（限频 1.855 GHz @ 900 mV） | 1.998 GHz @ 875 mV | 1000 µs / 20-20-30 ms | 中核由 `mt_ppm_forcelimit_cpu_core` 控制；GPU 余量 10%（`10`/`100`）；180 Hz 触控。 |
-| `1` | 省电模式 | 1.625 GHz @ 906 mV | 1.985 GHz @ 950 mV | 2.141 GHz @ 900 mV | 1000 µs / 20-30-30 ms | 8 核全部在线；GPU 余量 10%（`10`/`100`）；360 Hz 触控。 |
-| `2` | 均衡模式 *（默认）* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956 mV | 500 µs / 20-20-30 ms | 日常默认；GPU 余量 15%（`15`/`150`）；360 Hz 触控。 |
-| `3` | GT 模式 | 2.000 GHz（不限频） | 2.600 GHz（不限频） | 3.000 GHz（不限频） | 250 µs / 30-30-30 ms | 解除上限（表中为 `0`）；GPU 余量 15%（`15`/`150`）；360 Hz 触控。 |
+| `0` | 超级省电 | 1.625 GHz @ 906.25 mV | 通过 PPM 离线（限频 1.855 GHz @ 893.75 mV） | 1.998 GHz @ 875 mV | 1000-2000-3000 µs / 15-10-10 ms | 中核由 `mt_ppm_forcelimit_cpu_core` 控制；GPU 余量 10%（`10`/`100`）；180 Hz 触控。 |
+| `1` | 省电模式 | 1.625 GHz @ 906.25 mV | 1.985 GHz @ 918.75 mV | 2.141 GHz @ 900 mV | 1000-2000-2500 µs / 15-10-10 ms | 8 核全部在线；GPU 余量 10%（`10`/`100`）；360 Hz 触控。 |
+| `2` | 均衡模式 *（默认）* | 1.800 GHz @ 950 mV | 2.354 GHz @ 1000 mV | 2.463 GHz @ 956.25 mV | 500-1500-2000 µs / 15-12-12 ms | 日常默认；GPU 余量 15%（`15`/`150`）；360 Hz 触控。 |
+| `3` | GT 模式 | 2.000 GHz（不限频） | 2.600 GHz（不限频） | 3.000 GHz（不限频） | 250-250-250 µs / 30-30-30 ms | 解除上限（表中为 `0`）；GPU 余量 15%（`15`/`150`）；360 Hz 触控。 |
 
 在 root shell 中手动切换：
 ```bash
@@ -102,11 +102,11 @@ su -c sysctl -w kernel.sched_power_profile=2
 
 #### 触控加速、360 Hz 节拍与低压保护
 
-`drivers/input/input.c` 在 `EV_ABS`（`BTN_TOUCH` 或 `INPUT_PROP_DIRECT`）事件上触发 35 ms EAS 加速，采用 60 ms `atomic_long_cmpxchg()` 防抖并在 `touch_boost_lock` 下记录归属，避免过早清除原厂 ORMS 加速。触控补丁 `0003-vendor-touchpanel-persist-360hz-on-resume.patch` 在 `ts->mutex` 下保存 `high_frame_value` 并在唤醒后恢复（模式 1–3 为 360 Hz，模式 0 为 180 Hz）。
+`drivers/input/input.c` 在 `EV_ABS`（`BTN_TOUCH` 或 `INPUT_PROP_DIRECT`）事件上触发 35 ms EAS 加速，采用 60 ms `atomic_long_cmpxchg()` 防抖并在 `touch_boost_lock` 下记录归属，避免过早清除原厂 ORMS 加速。触控补丁 `0003-vendor-touchpanel-persist-360hz-on-resume.patch` 在 `ts->mutex` 下保存 `high_frame_value` 并在唤醒后恢复（模式 1–3 为 360 Hz，模式 0 为 180 Hz），`0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch` 在游戏模式写入后保持 `high_frame_value` 并转储 FT3518 寄存器 `0x88`/`0x8A`。
 
 在 `CONFIG_HZ=360` 下，节拍周期为 $1000 / 360 \approx 2.777\text{ ms}$，可整除 120 Hz 帧周期（8.333 ms，3 个节拍）与 60 Hz 帧周期（16.666 ms，6 个节拍）。`kernel/sched/rt.c` 将 `sysctl_sched_rr_timeslice` 设为 `(MSEC_PER_SEC * RR_TIMESLICE) / HZ`（360 Hz 下为 100 ms）。
 
-MT6359/MT6359P DLPT（`pmic_throttling_dlpt.c`）在 `bat_percent_limit=15` 时触发以防电压跌破 3.4 V，在电量高于 18%、接入充电器或将 `bat_percent_limit` 设为 `0` 时退出（`bat_percent_notify_spinlock` 可防止遗漏 `LEVEL_0` 唤醒）。`mtk_ppm_policy_pwr_thro.c` 分别跟踪 `bat_per`、`bat_oc` 与 `low_bat` 预算，取最小非零值以避免直接卡死在 600 mW。充电补丁（`0001`、`0002`）通过 `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` 上报双电芯 4500 mAh（`4500000` µAh，范围限制 100–20000 mAh，默认回退 4500 mAh）并启用 `smart_chg_soh_support`。
+MT6359/MT6359P DLPT（`pmic_throttling_dlpt.c`）在 `bat_percent_limit=15` 时触发以防电压跌破 3.4 V，在电量 ≥ 18%、接入充电器或将 `bat_percent_limit` 设为 `0` 时退出（`bat_percent_notify_spinlock` 可防止遗漏 `LEVEL_0` 唤醒）。`mtk_ppm_policy_pwr_thro.c` 分别跟踪 `bat_per`、`bat_oc` 与 `low_bat` 预算，取最小非零值以避免直接卡死在 600 mW。充电补丁（`0001`、`0002`、`0005`）通过 `POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN` 上报双电芯 4500 mAh（`4500000` µAh，范围限制 100–20000 mAh，默认回退 4500 mAh），暴露真实 FCC（`charge_counter`）与 `cycle_count`，并启用 `smart_chg_soh_support`。
 
 用户态脚本 `power_sync.sh` 通过 Toybox `inotifyd`（`:cy` 事件过滤）将 ColorOS 电源模式同步至 `sched_power_profile`，并将蓝牙音频线程、联发科 BT HAL 以及动态解析的 BTIF/BTCVSD 中断绑定到小核 0–3。`service.sh` 停止联发科/ColorOS 调试日志服务并保留 `oiface`。详见 [`userspace/README-zh.md`](userspace/README-zh.md)。
 
@@ -116,7 +116,7 @@ MT6359/MT6359P DLPT（`pmic_throttling_dlpt.c`）在 `bat_percent_limit=15` 时�
 
 已禁用 RNDIS（`CONFIG_USB_CONFIGFS_RNDIS=n`），改用 CDC NCM（`CONFIG_USB_CONFIGFS_NCM=y`、`CONFIG_USB_NET_CDC_NCM=y`），并在 `f_ncm.c` 中保留 `rndis` 别名以兼容原厂 `init.rc`。`u_ether.c` 在断开且 `dev->port_usb` 为 NULL 时释放 `req->context` 或 `req->buf`；`f_ncm.c` 使用 `WRITE_ONCE` 清空 `ncm->netdev` 并在 `ncm_disable()`、`ncm_set_alt()`、`ncm_unbind()` 中安全取消 `task_timer`。
 
-默认 TCP 拥塞控制为 `cubic`（同时内置 `bbr` 与 `westwood`），默认队列规则为 `fq_codel`（可选 `fq` 与 `cake`）。内核内置 `CONFIG_WIREGUARD=y`、`CONFIG_NETFILTER_XT_TARGET_TPROXY=y`、`TTL`/`HL` 修改目标及支持流卸载的 `nf_tables`（`CONFIG_NF_TABLES=y`、`CONFIG_NFT_NAT=y`、`CONFIG_NFT_MASQ=y`、`CONFIG_NFT_TPROXY=y`、`CONFIG_NF_FLOW_TABLE=y`、`CONFIG_NFT_FLOW_OFFLOAD=y`）。已启用 SMB3/CIFS（`CONFIG_CIFS=y`）；为兼容 Android 13 VINTF，`CONFIG_NFS_FS` 保持关闭。
+默认 TCP 拥塞控制为 `cubic`（同时内置 `bbr` 与 `westwood`），默认队列规则为 `fq_codel`（可选 `fq` 与 `cake`）。内核内置 `CONFIG_WIREGUARD=y`、`CONFIG_NETFILTER_XT_TARGET_TPROXY=y`、`TTL`/`HL` 修改目标及支持流卸载与扩展表达式的 `nf_tables`（`CONFIG_NF_TABLES=y`、`CONFIG_NFT_NAT=y`、`CONFIG_NFT_MASQ=y`、`CONFIG_NFT_TPROXY=y`、`CONFIG_NFT_DUP_IPV4=y`、`CONFIG_NFT_DUP_IPV6=y`、`CONFIG_NFT_DUP_NETDEV=y`、`CONFIG_NFT_FWD_NETDEV=y`、`CONFIG_NFT_OSF=y`、`CONFIG_NFT_TUNNEL=y`、`CONFIG_NF_FLOW_TABLE=y`、`CONFIG_NFT_FLOW_OFFLOAD=y`）。已启用 SMB3/CIFS（`CONFIG_CIFS=y`）；为兼容 Android 13 VINTF，`CONFIG_NFS_FS` 保持关闭。
 
 ```bash
 # 示例：固定出站 TTL/HL 为 64，或挂载 SMB3 共享
@@ -129,7 +129,7 @@ su -c mount -t cifs //192.168.1.100/Data /mnt/share -o username=user,password=pa
 
 内核启用了 `PID_NS`、`NET_NS`、`IPC_NS`、`UTS_NS`、`CGROUP_DEVICE`、`CGROUP_FREEZER`、`CGROUP_PIDS`、`CFS_BANDWIDTH`、`CGROUP_NET_CLASSID`、`VETH`、`BRIDGE`、`BRIDGE_NETFILTER`、`MACVLAN`、`NETFILTER_XT_MATCH_ADDRTYPE`、`SYSVIPC`、`IP6_NF_NAT`、`IP6_NF_TARGET_MASQUERADE`、`NETFILTER_XT_SET`、`NETFILTER_XT_TARGET_LOG`、`NETFILTER_XT_TARGET_CHECKSUM`、`AUTOFS_FS`、`FANOTIFY` 与 `USER_NS`，并在 `kernel/cgroup/cgroup.c` 中为 `CGRP_ROOT_NOPREFIX` 创建带子系统前缀的软链接，原生支持 Droidspaces、LXC、Docker 与 Podman（systemd ≤ 257）。`CONFIG_SYSVIPC` 与 `CONFIG_IP6_NF_NAT` 实际已编译进内核并在运行时生效，仅在 `/proc/config.gz`（`kernel/Makefile`）中隐藏以满足 Android 13 VINTF（`target-level="5"`），无需额外安装 VINTF 修复模块。`kernel/user_namespace.c` 中的 `create_user_ns()` 和 `unshare_userns()` 要求当前用户命名空间具备 `CAP_SYS_ADMIN`，对非特权调用返回 `-EPERM`。`CONFIG_IPVLAN`、`CONFIG_NET_L3_MASTER_DEV` 与 `CONFIG_CGROUP_NET_PRIO` 保持关闭，以免移动 `net_device.dev_addr` 的联发科 KABI 偏移（752 字节）；`CONFIG_FHANDLE` 同样因 VINTF 要求保持关闭。
 
-MT6893 上的 UFS 3.1 使用单队列模式（`drivers/scsi/ufs/ufshcd.c` 中 `use_blk_mq = false`）、`noop` 调度器（`CONFIG_DEFAULT_NOOP=y`、`CONFIG_DEFAULT_IOSCHED="noop"`）与回写限流（`CONFIG_BLK_WBT=y`、`CONFIG_BLK_WBT_SQ=y`、`CONFIG_BLK_WBT_MQ=y`），并由 `service.sh` 设置队列参数（`nr_requests=256`、`read_ahead_kb=256`、`rq_affinity=1`、`nomerges=0`、`add_random=0`）。默认 VM 参数为 `vm_swappiness=100`、`watermark_scale_factor=150`；`CONFIG_ZRAM_WRITEBACK` 已禁用。
+MT6893 上的 UFS 3.1 使用单队列模式（`drivers/scsi/ufs/ufshcd.c` 中 `use_blk_mq = false`）、`noop` 调度器（`CONFIG_DEFAULT_NOOP=y`、`CONFIG_DEFAULT_IOSCHED="noop"`）与回写限流（`CONFIG_BLK_WBT=y`、`CONFIG_BLK_WBT_SQ=y`、`CONFIG_BLK_WBT_MQ=y`），并由 `service.sh` 设置队列参数（`nr_requests=256`、`read_ahead_kb=256`、`rq_affinity=1`、`nomerges=0`、`add_random=0`）。默认 VM 参数为 `vm_swappiness=100`、`watermark_scale_factor=150`；`CONFIG_ZRAM_WRITEBACK` 已禁用。zram（`zcomp.c`）支持 `lzo`、`lzo-rle`（含 ARM64 64 位快速路径）、`lz4`（v1.10.0 回移）、`lz4hc`、`lz4kd`（清理后的非差分 4 KB 核心，`CONFIG_CRYPTO_LZ4KD=y`）与 `zstd`（修复空基址 UB），解压时校验整页输出，并在 `tools/testing/neocore/zram_algos_test.c` 提供独立的主机 ASan/UBSan 测试工具。
 
 #### 音频、USB 外设与可加载 `.ko` 模块
 

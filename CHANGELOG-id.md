@@ -2,6 +2,25 @@
 
 [🇺🇸 English](CHANGELOG.md) | [🇷🇺 Русский](CHANGELOG-ru.md) | [🇨🇳 中文](CHANGELOG-zh.md) | [🇮🇩 Bahasa Indonesia](CHANGELOG-id.md)
 
+## [Unreleased]
+
+### Kompresi (zram) dan jaringan
+- Backport `lzo-rle` dan jalur cepat ARM64 64-bit LZO dengan penegakan batas `dst` Crypto API serta penjaga `ir < limit` pada pemindai nol.
+- Menambahkan kompresor 4 KB non-delta `lz4kd` (`CONFIG_CRYPTO_LZ4KD=y`) dengan perbaikan UB `memcpy` tumpang tindih, jalur cepat offset pendek, dan validasi `dst`.
+- Backport kompresor/dekompresor LZ4 v1.10.0 (`lib/lz4/lz4_v110.*`).
+- Memperbaiki UB basis null `zstd` (`lib/zstd/compress.c`) dan mewajibkan keluaran penuh `PAGE_SIZE` pada `zcomp_decompress()`.
+- Menambahkan harness ASan/UBSan mandiri (`tools/testing/neocore/zram_algos_test.c` dan `zram_shim/`).
+- Mengaktifkan ekspresi `nf_tables` yang kurang di `arch/arm64/configs/custom_rmx3357.config` (`CONFIG_NFT_DUP_IPV4`, `CONFIG_NFT_DUP_IPV6`, `CONFIG_NFT_DUP_NETDEV`, `CONFIG_NFT_FWD_NETDEV`, `CONFIG_NFT_OSF`, `CONFIG_NFT_TUNNEL`).
+
+### KernelSU-Next, SuSFS, layar, layar sentuh, dan daya
+- Menjaga `susfs_spoof_uname()` dengan static branch `susfs_uname_spoof_active` di `sys_newuname()`; menyerialisasi `selinux_hide_enabled` dan menginisialisasi `fake_status`; melaporkan akhiran `init.rc` di `newfstat`.
+- Backport `close_range` untuk ARM64/compat; memperkuat reclaim MM, helper namespace, GCE client MTK DRM, nanohub, `mtk-vcodec`, regulator `imgsensor`, `imx355`, pembatalan `infrared_power_work`/OC, dan kunci pengecekan UID `oplus_connectivity_sla` / `oplus_score`.
+- Menyetel batas laju per-cluster `schedutil` (`1000-2000-3000`/`15-10-10`, `1000-2000-2500`/`15-10-10`, `500-1500-2000`/`15-12-12`, `250-250-250`/`30-30-30`), melindungi parkir inti PPM, membatasi boost floor, dan menambah stub `set_ui_ctrl`.
+- Menambahkan `FLASH_IOC_SET_TORCH_RAW` 31 langkah MT6360, gating dual-ALS, soft-start gelap, batas PT daya rendah, dan serialisasi kesalahan torch/strobe.
+- Menambahkan jalur cepat `ON->DOZE`, `DISPLAY_P3` `lcm_color_mode`, dan `seed_mode` pada `ams643ye01`; mendukung bentuk gelombang sentuhan lembut AW8697 0832.
+- Menjaga perangkat USB configfs Android tetap aktif saat teardown gadget; menambahkan `0005-vendor-charger-real-fcc-and-cycle-count.patch` dan `0009-vendor-touchpanel-preserve-high-frame-in-game-mode.patch`.
+- Menyerahkan sinkronisasi profil ke daemon bawaan `/system_ext/bin/neocore-power-sync` bila dideklarasikan di `init.rmx3357_defaults.rc`; membaca `sched_power_profile` dengan `cat` di `power_sync.sh`.
+
 ## [v2026.12.23] - 2026-12-23
 
 ### KernelSU-Next, BakaSU, dan SuSFS

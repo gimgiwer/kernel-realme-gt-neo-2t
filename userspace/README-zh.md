@@ -43,7 +43,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### 开机服务（`service.sh`）
 
-`service.sh` 等待 `sys.boot_completed=1` 后再延迟 5 秒执行一次性配置，调用 `power_sync.sh --sync-bt` 并在后台启动 `power_sync.sh`：
+如果内置守护进程 `/system_ext/bin/neocore-power-sync` 可执行且 `/system_ext/etc/init/init.rmx3357_defaults.rc` 中声明了 `service neocore_power_sync `，`service.sh` 会直接退出并交由该守护进程接管开机调优与模式同步。否则，`service.sh` 等待 `sys.boot_completed=1` 后再延迟 5 秒，在均衡/GT 模式下预设 GED 余量，后台启动 `power_sync.sh --boot-ready`，执行一次性系统配置并调用 `power_sync.sh --sync-bt`：
 
 - 停止联发科与 ColorOS 日志服务（`emdlogger`、`connsyslogger`、`mobile_log_d`、`bt_dump`、`wifi_dump`、`lbs_dbg`、`netdiag`、`common_dcs`、`criticallog`、`phoenix_log_manager`、`aee_aed*`），禁用 `persist.sys.hans.enable`、`sys.hans.enable` 与 `persist.vendor.aee.log.status`，关闭 `/proc/net/wlan/dbgLevel`（`0xff:0x00`），保留 `oiface` 以维持帧率调度与 GPU DVFS。
 - 开启 VFS 链接与 FIFO 保护（`protected_symlinks=1`、`protected_hardlinks=1`、`protected_fifos=2`、`protected_regular=2`），将 `/proc/config.gz` 权限设为 `root:system` `0440`。
@@ -52,7 +52,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### 电源与蓝牙绑定守护进程（`power_sync.sh`）
 
-`power_sync.sh` 使用 Toybox `inotifyd` 的 `:cy`（`close_write` / `moved_to`）掩码监听 `/data/system/users/0`（`settings_system.xml`、`settings_global.xml`）与 `/data/misc/bluetooth`（`cached_hci*`、`*bt*`、`*blue*`），避免调用 `settings get` 触发死循环。若无 `inotifyd`，仅执行一次同步后退出；若 `inotifyd` 在 10 秒内退出，则按 2–32 秒指数退避并在连续 6 次失败后停止。
+如果 `/system_ext/bin/neocore-power-sync` 可执行，当 `/system_ext/etc/init/init.rmx3357_defaults.rc` 中存在 `service neocore_power_sync ` 时 `power_sync.sh` 会直接退出（`--sync-bt` 除外），否则执行 `exec /system_ext/bin/neocore-power-sync "$@"`。在 shell 回退模式下，`power_sync.sh` 使用 Toybox `inotifyd` 的 `:cy`（`close_write` / `moved_to`）掩码监听 `/data/system/users/0`（`settings_system.xml`、`settings_global.xml`）与 `/data/misc/bluetooth`（`cached_hci*`、`*bt*`、`*blue*`），避免调用 `settings get` 触发死循环。若无 `inotifyd`，仅执行一次同步后退出；若 `inotifyd` 在 10 秒内退出，则按 2–32 秒指数退避并在连续 6 次失败后停止。
 
 防抖时间戳与缓存状态存放在 `/dev/.power_sync_last` 与 `/dev/.power_sync_deferred`，避免写入不支持普通文件的 cgroupfs `/dev/cpuset`。模式切换对应关系如下：
 

@@ -43,7 +43,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Layanan pasca-boot (`service.sh`)
 
-`service.sh` menunggu `sys.boot_completed=1` ditambah 5 detik, menjalankan konfigurasi sekali jalan, memanggil `power_sync.sh --sync-bt`, lalu menjalankan `power_sync.sh` di latar belakang jika belum aktif:
+Jika daemon bawaan `/system_ext/bin/neocore-power-sync` dapat dieksekusi dan `service neocore_power_sync ` dideklarasikan di `/system_ext/etc/init/init.rmx3357_defaults.rc`, `service.sh` langsung keluar dan menyerahkan penyetelan boot serta sinkronisasi profil kepadanya. Jika tidak, `service.sh` menunggu `sys.boot_completed=1` ditambah 5 detik, menyiapkan margin GED untuk profil Seimbang/GT, menjalankan `power_sync.sh --boot-ready` di latar belakang, melakukan konfigurasi sekali jalan, lalu memanggil `power_sync.sh --sync-bt`:
 
 - Menghentikan logger MediaTek dan ColorOS (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), menonaktifkan `persist.sys.hans.enable`, `sys.hans.enable`, serta `persist.vendor.aee.log.status`, dan meredam `/proc/net/wlan/dbgLevel` (`0xff:0x00`). `oiface` tetap aktif untuk frame pacing dan DVFS GPU.
 - Mengaktifkan proteksi tautan VFS (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) serta mengatur `/proc/config.gz` ke `root:system` dengan mode `0440`.
@@ -52,7 +52,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Daemon profil daya dan afinitas Bluetooth (`power_sync.sh`)
 
-`power_sync.sh` memantau `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) dan `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) lewat Toybox `inotifyd` dengan mask `:cy` (`close_write` / `moved_to`) agar pembacaan `settings get` tidak memicu loop. Jika `inotifyd` tidak tersedia, skrip sinkronisasi sekali lalu keluar; jika keluar kurang dari 10 detik, skrip menerapkan backoff 2–32 detik dan berhenti pada kegagalan cepat ke-6 berturut-turut.
+Jika `/system_ext/bin/neocore-power-sync` dapat dieksekusi, `power_sync.sh` keluar saat `service neocore_power_sync ` ada di `/system_ext/etc/init/init.rmx3357_defaults.rc` (kecuali `--sync-bt`) atau menjalankan `exec /system_ext/bin/neocore-power-sync "$@"`. Pada mode fallback shell, `power_sync.sh` memantau `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) dan `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) lewat Toybox `inotifyd` dengan mask `:cy` (`close_write` / `moved_to`) agar pembacaan `settings get` tidak memicu loop. Jika `inotifyd` tidak tersedia, skrip sinkronisasi sekali lalu keluar; jika keluar kurang dari 10 detik, skrip menerapkan backoff 2–32 detik dan berhenti pada kegagalan cepat ke-6 berturut-turut.
 
 Timestamp debounce dan state profil disimpan di `/dev/.power_sync_last` dan `/dev/.power_sync_deferred`, bukan di cgroupfs `/dev/cpuset`.
 

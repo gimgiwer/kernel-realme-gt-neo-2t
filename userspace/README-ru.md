@@ -43,7 +43,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Загрузочный сервис (`service.sh`)
 
-`service.sh` ждёт `sys.boot_completed=1` и 5 секунд, выполняет однократную настройку системы, вызывает `power_sync.sh --sync-bt` и запускает фоновый процесс `power_sync.sh`:
+Если встроенный демон `/system_ext/bin/neocore-power-sync` исполняем и в `/system_ext/etc/init/init.rmx3357_defaults.rc` объявлен `service neocore_power_sync `, `service.sh` сразу завершается и передаёт настройку и синхронизацию профилей этому демону. Иначе `service.sh` ждёт `sys.boot_completed=1` и 5 секунд, задаёт резервные значения GED в профилях «Баланс»/GT, запускает `power_sync.sh --boot-ready` в фоне, выполняет однократную настройку системы и вызывает `power_sync.sh --sync-bt`:
 
 - Останавливает логгеры MediaTek и ColorOS (`emdlogger`, `connsyslogger`, `mobile_log_d`, `bt_dump`, `wifi_dump`, `lbs_dbg`, `netdiag`, `common_dcs`, `criticallog`, `phoenix_log_manager`, `aee_aed*`), отключает `persist.sys.hans.enable`, `sys.hans.enable` и `persist.vendor.aee.log.status`, глушит `/proc/net/wlan/dbgLevel` (`0xff:0x00`). Служба `oiface` остаётся активной для игрового фреймпейсинга и GPU DVFS.
 - Включает защиту ссылок и FIFO в VFS (`protected_symlinks=1`, `protected_hardlinks=1`, `protected_fifos=2`, `protected_regular=2`) и выставляет права `root:system` `0440` на `/proc/config.gz`.
@@ -52,7 +52,7 @@ dalvik.vm.dex2oat64.enabled=true
 
 ### Демон профилей питания и привязки Bluetooth (`power_sync.sh`)
 
-`power_sync.sh` отслеживает изменения в `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) и `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) через Toybox `inotifyd` с маской `:cy` (`close_write` / `moved_to`), чтобы чтение настроек командой `settings get` не вызывало повторных срабатываний. При отсутствии `inotifyd` скрипт выполняет однократную синхронизацию и завершается; при раннем выходе `inotifyd` (< 10 секунд) применяется экспоненциальная пауза от 2 до 32 секунд с остановкой на 6-м быстром сбое подряд.
+Если `/system_ext/bin/neocore-power-sync` исполняем, `power_sync.sh` завершается при наличии `service neocore_power_sync ` в `/system_ext/etc/init/init.rmx3357_defaults.rc` (кроме вызова `--sync-bt`) либо передаёт управление через `exec /system_ext/bin/neocore-power-sync "$@"`. В резервном shell-режиме `power_sync.sh` отслеживает изменения в `/data/system/users/0` (`settings_system.xml`, `settings_global.xml`) и `/data/misc/bluetooth` (`cached_hci*`, `*bt*`, `*blue*`) через Toybox `inotifyd` с маской `:cy` (`close_write` / `moved_to`), чтобы чтение настроек командой `settings get` не вызывало повторных срабатываний. При отсутствии `inotifyd` скрипт выполняет однократную синхронизацию и завершается; при раннем выходе `inotifyd` (< 10 секунд) применяется экспоненциальная пауза от 2 до 32 секунд с остановкой на 6-м быстром сбое подряд.
 
 Файлы состояния и антидребезга хранятся в `/dev/.power_sync_last` и `/dev/.power_sync_deferred`, а не в cgroupfs `/dev/cpuset`, где нельзя создавать обычные файлы. Приоритет переключения `/proc/sys/kernel/sched_power_profile`:
 

@@ -1,0 +1,29 @@
+--- a/oplus/kernel/touchpanel/oplus_touchscreen/touchpanel_common_driver.c
++++ b/oplus/kernel/touchpanel/oplus_touchscreen/touchpanel_common_driver.c
+@@ -2221,6 +2221,9 @@
+     if (!ts->is_suspended) {
+         mutex_lock(&ts->mutex);
+         ts->ts_ops->mode_switch(ts->chip_data, MODE_GAME, value > 0);
++        if (ts->high_frame_value && ts->ts_ops->set_high_frame_rate) {
++            ts->ts_ops->set_high_frame_rate(ts->chip_data, ts->high_frame_value, 0);
++        }
+ 
+         mutex_unlock(&ts->mutex);
+     } else {
+--- a/oplus/kernel/touchpanel/oplus_touchscreen/Focal/ft3518/focal_drivers_ft3518.c
++++ b/oplus/kernel/touchpanel/oplus_touchscreen/Focal/ft3518/focal_drivers_ft3518.c
+@@ -1025,6 +1025,14 @@
+     /*game mode*/
+     regvalue = touch_i2c_read_byte(ts_data->client, FTS_REG_GAME_MODE_EN);
+     seq_printf(s, "Game Mode:0x%02x\n", regvalue);
++
++    /*report rate*/
++    regvalue = touch_i2c_read_byte(ts_data->client, FTS_REG_REPORT_RATE);
++    seq_printf(s, "Report Rate:0x%02x\n", regvalue);
++
++    /*high frame time*/
++    regvalue = touch_i2c_read_byte(ts_data->client, FTS_REG_HIGH_FRAME_TIME);
++    seq_printf(s, "High Frame Time:0x%02x\n", regvalue);
+ 
+     /*FOD mode*/
+     regvalue = touch_i2c_read_byte(ts_data->client, FTS_REG_FOD_EN);

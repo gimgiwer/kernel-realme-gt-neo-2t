@@ -124,6 +124,8 @@ int __init kernelsu_init(void)
 	ksu_supercalls_init();
 
 	if (ksu_late_loaded) {
+		/* Late load never registers boot-only exec hooks. */
+		WRITE_ONCE(ksu_execveat_hook, false);
 		pr_info("late load mode, skipping kprobe hooks\n");
 
 		apply_kernelsu_rules();

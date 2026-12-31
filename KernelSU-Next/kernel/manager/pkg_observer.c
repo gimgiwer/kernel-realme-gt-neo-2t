@@ -192,6 +192,8 @@ int ksu_observer_init(void)
 void __exit ksu_observer_exit(void)
 {
 	unwatch_one_dir(&g_watch);
+	if (IS_ERR_OR_NULL(g))
+		return;
 	/*
 	 * A group's marks are released by a delayed work
 	 * (fsnotify_mark_destroy_workfn) that runs after synchronize_srcu() and calls
@@ -203,5 +205,6 @@ void __exit ksu_observer_exit(void)
 	 */
 	fsnotify_wait_marks_destroyed();
 	fsnotify_put_group(g);
+	g = NULL;
 	pr_info("observer exit done\n");
 }

@@ -2,7 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-Kernel Linux 4.19.191 untuk **Realme GT Neo 2T** (`RMX3357` / `RE5469`) dengan chipset **MediaTek Dimensity 1200 5G** (`MT6893`), ditargetkan untuk firmware bawaan `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Rilis saat ini: `v2026.12.23`. Menyertakan KernelSU-Next v3.4.2, BakaSU, dan SuSFS v1.5.5 dalam mode SELinux Enforcing, serta dukungan kontainer bawaan untuk Droidspaces, LXC, Docker, dan Podman tanpa modul VINTF tambahan.
+Kernel Linux 4.19.191 untuk **Realme GT Neo 2T** (`RMX3357` / `RE5469`) dengan chipset **MediaTek Dimensity 1200 5G** (`MT6893`), ditargetkan untuk firmware bawaan `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Rilis saat ini: `v2026.12.23`. Menyertakan KernelSU-Next v3.5.0, BakaSU, dan SuSFS v1.5.5 dalam mode SELinux Enforcing, serta dukungan kontainer bawaan untuk Droidspaces, LXC, Docker, dan Podman tanpa modul VINTF tambahan.
 
 [Laporkan bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Unduh collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -60,7 +60,7 @@ Buka kunci bootloader dan cadangkan `boot.img` bawaan sebelum melakukan flashing
    ```bash
    fastboot reboot
    ```
-   Pasang [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` dari dalam manajer (dokumentasi modul ada di [`userspace/README-id.md`](userspace/README-id.md)), lalu reboot sekali lagi.
+   Pasang [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` dari dalam manajer (dokumentasi modul ada di [`userspace/README-id.md`](userspace/README-id.md)), lalu reboot sekali lagi.
 4. Mode aman perangkat keras — jika ada modul menyebabkan bootloop, tekan **Volume Bawah** (`KEY_VOLUMEDOWN`) tiga kali saat proses boot. Driver input (`drivers/input/input.c` → `ksu_handle_input_handle_event()` di `KernelSU-Next/kernel/runtime/ksud_integration.c`) akan mencegat urutan tersebut dan menonaktifkan pemuatan modul untuk boot itu.
 5. Rollback ke kernel bawaan:
    ```bash
@@ -71,7 +71,7 @@ Buka kunci bootloader dan cadangkan `boot.img` bawaan sebelum melakukan flashing
 
 ### Root dan penyembunyian (KernelSU-Next, BakaSU, SuSFS 1.5.5)
 
-KernelSU-Next v3.4.2 (UAPI 5, build cadangan `33355`) berada di `KernelSU-Next/kernel/` dengan hook VFS manual (`CONFIG_KSU_MANUAL_HOOK=y`), sehingga tidak bergantung pada kprobes runtime untuk hook root utama. Pemberian akses root memakai deskriptor terbatas `[ksu_driver_su]`, `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES`, dan `KSU_IOCTL_SET_INIT_PGRP` untuk memindahkan `ksud` dan sesi root ke grup proses `init` agar tidak dihentikan `killProcessGroup`. Verifikasi manajer (`apk_sign.c`, `throne_tracker.c`) memeriksa tanda tangan APK v2 (`KSU_NEXT_MANAGER_HASH`) tanpa mengunci nama paket dan memindai `base.apk` maupun `KernelSU.apk`. `CHANGE_SPOOF_UNAME` di `supercall.c` memperbarui `utsname()` di bawah `spoof_uname_lock` dan `uts_sem`. Kunci cmdline kernel (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, `su` khusus ADB, serta `adb_root` (dibatasi pada `init_user_ns`, kredensial root/init, dan `/apex/com.android.adbd/bin/adbd`) didukung.
+KernelSU-Next v3.5.0 (UAPI 7, build cadangan `33808`) berada di `KernelSU-Next/kernel/` dengan hook VFS manual (`CONFIG_KSU_MANUAL_HOOK=y`), sehingga tidak bergantung pada kprobes runtime untuk hook root utama. Pemberian akses root memakai deskriptor terbatas `[ksu_driver_su]`, `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES`, dan `KSU_IOCTL_SET_INIT_PGRP` untuk memindahkan `ksud` dan sesi root ke grup proses `init` agar tidak dihentikan `killProcessGroup`. Verifikasi manajer (`apk_sign.c`, `throne_tracker.c`) memeriksa tanda tangan APK v2 (`KSU_NEXT_MANAGER_HASH`) tanpa mengunci nama paket dan memindai `base.apk` maupun `KernelSU.apk`. `CHANGE_SPOOF_UNAME` di `supercall.c` memperbarui `utsname()` di bawah `spoof_uname_lock` dan `uts_sem`. Kunci cmdline kernel (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, `su` khusus ADB, serta `adb_root` (dibatasi pada `init_user_ns`, kredensial root/init, dan `/apex/com.android.adbd/bin/adbd`) didukung.
 
 BakaSU (`selinux_hide.c`, `patch_memory.c`, `lsm_hooks.c`) menyelesaikan simbol Linux 4.19 yang tidak diekspor saat boot dan menambal pointer hook LSM di memori kernel tanpa memerlukan ekspor `security_hook_heads`. Status SELinux dan aturan kebijakan kustom disembunyikan melalui `fake_state.ss` yang dilindungi RCU sementara pemeriksaan Enforcing tetap aktif bagi aplikasi non-root.
 

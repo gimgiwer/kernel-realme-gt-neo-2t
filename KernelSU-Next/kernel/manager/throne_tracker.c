@@ -13,6 +13,7 @@
 #include <linux/spinlock.h>
 
 #include "policy/allowlist.h"
+#include "policy/uid_policy.h"
 #include "apk_sign.h"
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
@@ -22,6 +23,22 @@
 #include "util.h"
 
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
+
+void ksu_set_manager_appid(uid_t appid)
+{
+	bool changed;
+
+	mutex_lock(&ksu_uid_policy_mutex);
+	changed = ksu_manager_appid != appid;
+	if (changed) {
+		WRITE_ONCE(ksu_manager_appid, appid);
+		ksu_uid_policy_changed();
+	}
+	mutex_unlock(&ksu_uid_policy_mutex);
+
+	if (changed)
+		ksu_uid_policy_notify();
+}
 
 bool ksu_is_manager(void)
 {

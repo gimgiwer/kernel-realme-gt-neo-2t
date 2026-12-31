@@ -2,7 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-Ядро Linux 4.19.191 для **Realme GT Neo 2T** (`RMX3357` / `RE5469`) на платформе **MediaTek Dimensity 1200 5G** (`MT6893`). Собрано под стоковую прошивку `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: `v2026.12.23`. Включает KernelSU-Next v3.4.2, BakaSU и SuSFS v1.5.5 в режиме SELinux Enforcing, а также поддержку Droidspaces, LXC, Docker и Podman без отдельных VINTF-модулей.
+Ядро Linux 4.19.191 для **Realme GT Neo 2T** (`RMX3357` / `RE5469`) на платформе **MediaTek Dimensity 1200 5G** (`MT6893`). Собрано под стоковую прошивку `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Версия: `v2026.12.23`. Включает KernelSU-Next v3.5.0, BakaSU и SuSFS v1.5.5 в режиме SELinux Enforcing, а также поддержку Droidspaces, LXC, Docker и Podman без отдельных VINTF-модулей.
 
 [Сообщить об ошибке](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_ru.yml) · [Скачать collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -60,7 +60,7 @@
    ```bash
    fastboot reboot
    ```
-   Установите [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), прошейте `rmx3357-neocore-companion.zip` в менеджере (описание модуля в [`userspace/README-ru.md`](userspace/README-ru.md)) и ещё раз перезагрузите смартфон.
+   Установите [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), прошейте `rmx3357-neocore-companion.zip` в менеджере (описание модуля в [`userspace/README-ru.md`](userspace/README-ru.md)) и ещё раз перезагрузите смартфон.
 4. Аппаратный безопасный режим — если установленный модуль мешает загрузке, нажмите **кнопку уменьшения громкости** (`KEY_VOLUMEDOWN`) три раза подряд во время старта. Драйвер ввода (`drivers/input/input.c` → `ksu_handle_input_handle_event()` в `KernelSU-Next/kernel/runtime/ksud_integration.c`) перехватит нажатия и отключит загрузку модулей на этот запуск.
 5. Откат на стоковое ядро:
    ```bash
@@ -71,7 +71,7 @@
 
 ### Root и сокрытие (KernelSU-Next, BakaSU, SuSFS 1.5.5)
 
-KernelSU-Next v3.4.2 (UAPI 5, резервная сборка `33355`) встроен в `KernelSU-Next/kernel/` с ручными хуками VFS (`CONFIG_KSU_MANUAL_HOOK=y`) без зависимости от `kprobes` для основных перехватов. Права выдаются через изолированные дескрипторы `[ksu_driver_su]`; добавлены `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES` и `KSU_IOCTL_SET_INIT_PGRP` для переноса `ksud` и root-сессий в группу процессов `init` (защита от `killProcessGroup`). Проверка менеджера (`apk_sign.c`, `throne_tracker.c`) сверяет подпись APK v2 (`KSU_NEXT_MANAGER_HASH`) без жёсткой привязки к имени пакета и ищет как `base.apk`, так и `KernelSU.apk`. Вызов `CHANGE_SPOOF_UNAME` в `supercall.c` обновляет `utsname()` под защитой `spoof_uname_lock` и `uts_sem`. Поддерживаются блокировки из cmdline (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, ограничение `su` сессиями ADB и `adb_root` (с проверкой `init_user_ns`, root/init-прав и точного пути `/apex/com.android.adbd/bin/adbd`).
+KernelSU-Next v3.5.0 (UAPI 7, резервная сборка `33808`) встроен в `KernelSU-Next/kernel/` с ручными хуками VFS (`CONFIG_KSU_MANUAL_HOOK=y`) без зависимости от `kprobes` для основных перехватов. Права выдаются через изолированные дескрипторы `[ksu_driver_su]`; добавлены `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES` и `KSU_IOCTL_SET_INIT_PGRP` для переноса `ksud` и root-сессий в группу процессов `init` (защита от `killProcessGroup`). Проверка менеджера (`apk_sign.c`, `throne_tracker.c`) сверяет подпись APK v2 (`KSU_NEXT_MANAGER_HASH`) без жёсткой привязки к имени пакета и ищет как `base.apk`, так и `KernelSU.apk`. Вызов `CHANGE_SPOOF_UNAME` в `supercall.c` обновляет `utsname()` под защитой `spoof_uname_lock` и `uts_sem`. Поддерживаются блокировки из cmdline (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, ограничение `su` сессиями ADB и `adb_root` (с проверкой `init_user_ns`, root/init-прав и точного пути `/apex/com.android.adbd/bin/adbd`).
 
 Подсистема BakaSU (`selinux_hide.c`, `patch_memory.c`, `lsm_hooks.c`) при старте находит неэкспортированные символы Linux 4.19 и патчит указатели LSM-хуков прямо в памяти ядра, обходя отсутствие экспорта `security_hook_heads`. Статус SELinux и пользовательские правила скрываются через защищённый RCU указатель `fake_state.ss`, а реальные проверки Enforcing для обычных приложений сохраняются.
 

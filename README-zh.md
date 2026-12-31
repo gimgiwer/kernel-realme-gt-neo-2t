@@ -2,7 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-面向 **真我 GT Neo2T**（`RMX3357` / `RE5469`、**联发科天玑 1200 5G / MT6893**）的 Linux 4.19.191 自定义内核，适配原厂固件 `RMX3357_13.1.0.500(CN01)`（realme UI 4.0 / Android 13）。当前版本：`v2026.12.23`。内核集成 KernelSU-Next v3.4.2、BakaSU 与 SuSFS v1.5.5（保持 SELinux Enforcing），并原生支持 Droidspaces、LXC、Docker 与 Podman，无需额外的 VINTF 模块。
+面向 **真我 GT Neo2T**（`RMX3357` / `RE5469`、**联发科天玑 1200 5G / MT6893**）的 Linux 4.19.191 自定义内核，适配原厂固件 `RMX3357_13.1.0.500(CN01)`（realme UI 4.0 / Android 13）。当前版本：`v2026.12.23`。内核集成 KernelSU-Next v3.5.0、BakaSU 与 SuSFS v1.5.5（保持 SELinux Enforcing），并原生支持 Droidspaces、LXC、Docker 与 Podman，无需额外的 VINTF 模块。
 
 [反馈问题](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [下载 collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -60,7 +60,7 @@
    ```bash
    fastboot reboot
    ```
-   安装 [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases)，在管理器中刷入 `rmx3357-neocore-companion.zip`（模块说明见 [`userspace/README-zh.md`](userspace/README-zh.md)），然后再次重启。
+   安装 [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases)，在管理器中刷入 `rmx3357-neocore-companion.zip`（模块说明见 [`userspace/README-zh.md`](userspace/README-zh.md)），然后再次重启。
 4. 硬件安全模式——若某个模块导致无法开机，请在启动过程中连续按三次 **音量减**（`KEY_VOLUMEDOWN`）。输入驱动（`drivers/input/input.c` → `KernelSU-Next/kernel/runtime/ksud_integration.c` 中的 `ksu_handle_input_handle_event()`）会拦截该操作并在本次启动中禁用模块加载。
 5. 回滚至原厂内核：
    ```bash
@@ -71,7 +71,7 @@
 
 ### Root 与隐藏（KernelSU-Next、BakaSU、SuSFS 1.5.5）
 
-KernelSU-Next v3.4.2（UAPI 5，备用构建号 `33355`）位于 `KernelSU-Next/kernel/`，采用手动 VFS 挂钩（`CONFIG_KSU_MANUAL_HOOK=y`），核心 root 逻辑不依赖运行时 kprobes。授权使用受限的 `[ksu_driver_su]` 描述符、`KSU_IOCTL_LOOKUP_SYMBOLS`、`EVENT_SERVICES` 及 `KSU_IOCTL_SET_INIT_PGRP`，将 `ksud` 与 root 会话迁入 `init` 进程组以避免被 Android `killProcessGroup` 误杀。管理器校验（`apk_sign.c`、`throne_tracker.c`）仅验证 APK v2 签名（`KSU_NEXT_MANAGER_HASH`）而不绑定包名，并同时扫描 `base.apk` 与 `KernelSU.apk`。`supercall.c` 中的 `CHANGE_SPOOF_UNAME` 在 `spoof_uname_lock` 与 `uts_sem` 保护下更新 `utsname()`。同时支持内核命令行锁定（`kernelsu.force_feature=kernel_umount:1`）、`kernelsu.block_modules`、仅限 ADB 的 `su` 以及 `adb_root`（限定于 `init_user_ns`、root/init 凭据及 `/apex/com.android.adbd/bin/adbd`）。
+KernelSU-Next v3.5.0（UAPI 7，备用构建号 `33808`）位于 `KernelSU-Next/kernel/`，采用手动 VFS 挂钩（`CONFIG_KSU_MANUAL_HOOK=y`），核心 root 逻辑不依赖运行时 kprobes。授权使用受限的 `[ksu_driver_su]` 描述符、`KSU_IOCTL_LOOKUP_SYMBOLS`、`EVENT_SERVICES` 及 `KSU_IOCTL_SET_INIT_PGRP`，将 `ksud` 与 root 会话迁入 `init` 进程组以避免被 Android `killProcessGroup` 误杀。管理器校验（`apk_sign.c`、`throne_tracker.c`）仅验证 APK v2 签名（`KSU_NEXT_MANAGER_HASH`）而不绑定包名，并同时扫描 `base.apk` 与 `KernelSU.apk`。`supercall.c` 中的 `CHANGE_SPOOF_UNAME` 在 `spoof_uname_lock` 与 `uts_sem` 保护下更新 `utsname()`。同时支持内核命令行锁定（`kernelsu.force_feature=kernel_umount:1`）、`kernelsu.block_modules`、仅限 ADB 的 `su` 以及 `adb_root`（限定于 `init_user_ns`、root/init 凭据及 `/apex/com.android.adbd/bin/adbd`）。
 
 BakaSU（`selinux_hide.c`、`patch_memory.c`、`lsm_hooks.c`）在启动时解析未导出的 Linux 4.19 符号，直接在内核内存中修补 LSM 挂钩指针，无需导出 `security_hook_heads`。它通过 RCU 保护的 `fake_state.ss` 隐藏 SELinux 状态与自定义策略规则，同时对普通应用维持 Enforcing 校验。
 

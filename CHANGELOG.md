@@ -13,6 +13,7 @@
 - Enable missing `nf_tables` expressions in `arch/arm64/configs/custom_rmx3357.config` (`CONFIG_NFT_DUP_IPV4`, `CONFIG_NFT_DUP_IPV6`, `CONFIG_NFT_DUP_NETDEV`, `CONFIG_NFT_FWD_NETDEV`, `CONFIG_NFT_OSF`, `CONFIG_NFT_TUNNEL`).
 
 ### KernelSU-Next, SuSFS, display, touchpanel, and power
+- Update KernelSU-Next fallback version/tag to `v3.5.0` / `33808` (`30000 + 3808` commits at tag `v3.5.0`), backport UID policy snapshots (`policy/uid_policy.{c,h}`, `KSU_IOCTL_GET_UID_POLICY_SNAPSHOT`, `KSU_IOCTL_GET_UID_POLICY_EVENT_FD`), bump `KERNEL_SU_UAPI_VERSION` to `7`, and backport safe legacy fixes (`require_load_policy_perm()`, `pr_warn_ratelimited()`, exact kallsyms lookup stop, manager replacement rescan, `ksu_manager_appid` `READ_ONCE`/`WRITE_ONCE`, late-load `ksu_execveat_hook = false`, and `ksu_observer_exit()` guard).
 - Gate `susfs_spoof_uname()` behind the `susfs_uname_spoof_active` static branch in `sys_newuname()`; serialize `selinux_hide_enabled` and initialize `fake_status` before first substitute; report `init.rc` suffix in `newfstat`.
 - Backport `close_range` for ARM64/compat; harden MM reclaim, namespace helpers, MTK DRM GCE client sharing, nanohub, `mtk-vcodec`, `imgsensor` regulator, `imx355`, infrared OC/power work cancellation, and `oplus_connectivity_sla` / `oplus_score` UID lock checks.
 - Tune per-cluster `schedutil` rate delays (`1000-2000-3000`/`15-10-10`, `1000-2000-2500`/`15-10-10`, `500-1500-2000`/`15-12-12`, `250-250-250`/`30-30-30`), guard PPM core parking, cap boost floor, and add `set_ui_ctrl` stub.

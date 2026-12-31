@@ -5,6 +5,9 @@
 #include <linux/uidgid.h>
 #include "app_profile.h"
 
+struct ksu_get_uid_policy_snapshot_cmd;
+struct ksu_uid_policy;
+
 #define PER_USER_RANGE 100000
 #define WEBVIEW_ZYGOTE_UID 1053
 #define FIRST_APPLICATION_UID 10000
@@ -45,6 +48,7 @@ bool ksu_get_app_profile(struct app_profile *);
 int ksu_set_app_profile(struct app_profile *);
 
 bool ksu_uid_should_umount(uid_t uid);
+int ksu_get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd, struct ksu_uid_policy *entries);
 void ksu_get_root_profile(uid_t uid, struct root_profile *);
 
 static inline bool is_appuid(uid_t uid)

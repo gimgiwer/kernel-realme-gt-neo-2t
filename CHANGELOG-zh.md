@@ -13,6 +13,7 @@
 - 在 `arch/arm64/configs/custom_rmx3357.config` 启用缺失的 `nf_tables` 表达式（`CONFIG_NFT_DUP_IPV4`、`CONFIG_NFT_DUP_IPV6`、`CONFIG_NFT_DUP_NETDEV`、`CONFIG_NFT_FWD_NETDEV`、`CONFIG_NFT_OSF`、`CONFIG_NFT_TUNNEL`）。
 
 ### KernelSU-Next、SuSFS、显示、触控与电源
+- 将 KernelSU-Next 回退版本/标签更新至 `v3.5.0` / `33808`（标签 `v3.5.0` 处 `30000 + 3808` 提交），移植 UID policy snapshots（`policy/uid_policy.{c,h}`、`KSU_IOCTL_GET_UID_POLICY_SNAPSHOT`、`KSU_IOCTL_GET_UID_POLICY_EVENT_FD`），将 `KERNEL_SU_UAPI_VERSION` 升至 `7`，并回移 `legacy` 安全修复（`require_load_policy_perm()`、`pr_warn_ratelimited()`、精确 kallsyms 首次匹配停止、管理器替换重扫、`ksu_manager_appid` `READ_ONCE`/`WRITE_ONCE`、late-load 禁用 `ksu_execveat_hook` 与 `ksu_observer_exit()` 保护）。
 - 在 `sys_newuname()` 中以 `susfs_uname_spoof_active` 静态分支保护 `susfs_spoof_uname()`；串行化 `selinux_hide_enabled` 并在首次替换前初始化 `fake_status`；在 `newfstat` 中返回 `init.rc` 后缀。
 - 回移 ARM64/compat `close_range`；加固 MM 回收、命名空间辅助函数、MTK DRM GCE 客户端共享、nanohub、`mtk-vcodec`、`imgsensor` 稳压器、`imx355`、`infrared_power_work`/OC 处理及 `oplus_connectivity_sla` / `oplus_score` UID 锁校验。
 - 调整分簇 `schedutil` 调频延迟（`1000-2000-3000`/`15-10-10`、`1000-2000-2500`/`15-10-10`、`500-1500-2000`/`15-12-12`、`250-250-250`/`30-30-30`），保护 PPM 核心停放，限制 boost floor 并补充 `set_ui_ctrl` 桩。

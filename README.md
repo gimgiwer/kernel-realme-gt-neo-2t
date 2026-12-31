@@ -2,7 +2,7 @@
 
 [🇺🇸 English](README.md) | [🇷🇺 Русский](README-ru.md) | [🇨🇳 中文](README-zh.md) | [🇮🇩 Bahasa Indonesia](README-id.md)
 
-Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`), targeting stock firmware `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Current release: `v2026.12.23`. It includes KernelSU-Next v3.4.2, BakaSU, and SuSFS v1.5.5 in SELinux Enforcing mode, plus native container support for Droidspaces, LXC, Docker, and Podman without extra VINTF modules.
+Linux 4.19.191 kernel for **Realme GT Neo 2T** (`RMX3357` / `RE5469`) on **MediaTek Dimensity 1200 5G** (`MT6893`), targeting stock firmware `RMX3357_13.1.0.500(CN01)` (realme UI 4.0 / Android 13). Current release: `v2026.12.23`. It includes KernelSU-Next v3.5.0, BakaSU, and SuSFS v1.5.5 in SELinux Enforcing mode, plus native container support for Droidspaces, LXC, Docker, and Podman without extra VINTF modules.
 
 [Report a bug](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/issues/new?template=bug_en.yml) · [Download collect.py](https://github.com/gimgiwer/kernel-realme-gt-neo-2t/raw/refs/heads/main/diagnostics/collect.py)
 
@@ -60,7 +60,7 @@ Unlock the bootloader and back up your stock `boot.img` before flashing.
    ```bash
    fastboot reboot
    ```
-   Install [KernelSU-Next Manager APK (v3.4.2)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` inside the manager (module documentation in [`userspace/README.md`](userspace/README.md)), and reboot once more.
+   Install [KernelSU-Next Manager APK (v3.5.0)](https://github.com/KernelSU-Next/KernelSU-Next/releases), flash `rmx3357-neocore-companion.zip` inside the manager (module documentation in [`userspace/README.md`](userspace/README.md)), and reboot once more.
 4. Hardware safe mode — if a module causes a bootloop, press **Volume Down** (`KEY_VOLUMEDOWN`) three times during startup. The input driver (`drivers/input/input.c` → `ksu_handle_input_handle_event()` in `KernelSU-Next/kernel/runtime/ksud_integration.c`) intercepts the sequence and disables module loading for that boot.
 5. Rollback to stock:
    ```bash
@@ -71,7 +71,7 @@ Unlock the bootloader and back up your stock `boot.img` before flashing.
 
 ### Root and hiding (KernelSU-Next, BakaSU, SuSFS 1.5.5)
 
-KernelSU-Next v3.4.2 (UAPI 5, fallback build `33355`) lives in `KernelSU-Next/kernel/` with manual VFS hooks (`CONFIG_KSU_MANUAL_HOOK=y`), so it does not rely on runtime kprobes for core root hooks. Root grants use scoped `[ksu_driver_su]` descriptors, `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES`, and `KSU_IOCTL_SET_INIT_PGRP` to migrate `ksud` and root sessions into the `init` process group away from Android `killProcessGroup`. Manager verification (`apk_sign.c`, `throne_tracker.c`) checks the APK v2 signature (`KSU_NEXT_MANAGER_HASH`) without pinning a package name and scans both `base.apk` and `KernelSU.apk`. `CHANGE_SPOOF_UNAME` in `supercall.c` updates `utsname()` under `spoof_uname_lock` and `uts_sem`. Kernel cmdline locks (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, ADB-only `su`, and `adb_root` (restricted to `init_user_ns`, root/init credentials, and `/apex/com.android.adbd/bin/adbd`) are supported.
+KernelSU-Next v3.5.0 (UAPI 7, fallback build `33808`) lives in `KernelSU-Next/kernel/` with manual VFS hooks (`CONFIG_KSU_MANUAL_HOOK=y`), so it does not rely on runtime kprobes for core root hooks. Root grants use scoped `[ksu_driver_su]` descriptors, `KSU_IOCTL_LOOKUP_SYMBOLS`, `EVENT_SERVICES`, and `KSU_IOCTL_SET_INIT_PGRP` to migrate `ksud` and root sessions into the `init` process group away from Android `killProcessGroup`. Manager verification (`apk_sign.c`, `throne_tracker.c`) checks the APK v2 signature (`KSU_NEXT_MANAGER_HASH`) without pinning a package name and scans both `base.apk` and `KernelSU.apk`. `CHANGE_SPOOF_UNAME` in `supercall.c` updates `utsname()` under `spoof_uname_lock` and `uts_sem`. Kernel cmdline locks (`kernelsu.force_feature=kernel_umount:1`), `kernelsu.block_modules`, ADB-only `su`, and `adb_root` (restricted to `init_user_ns`, root/init credentials, and `/apex/com.android.adbd/bin/adbd`) are supported.
 
 BakaSU (`selinux_hide.c`, `patch_memory.c`, `lsm_hooks.c`) resolves unexported Linux 4.19 symbols at boot and patches LSM hook pointers in kernel memory without needing exported `security_hook_heads`. It hides SELinux status and custom policy rules via RCU-protected `fake_state.ss` while keeping enforcing checks active for unprivileged apps.
 

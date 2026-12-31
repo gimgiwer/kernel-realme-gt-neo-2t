@@ -13,6 +13,7 @@
 #include <linux/rcupdate.h>
 #include <linux/fdtable.h>
 #include <linux/statfs.h>
+#include <linux/jump_label.h>
 #include <linux/susfs.h>
 #include "mount.h"
 
@@ -647,6 +648,7 @@ out_free_pathname:
 
 /* spoof_uname */
 #ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+DEFINE_STATIC_KEY_FALSE(susfs_uname_spoof_active);
 static DEFINE_SPINLOCK(susfs_uname_spin_lock);
 static struct st_susfs_uname my_uname;
 static void susfs_my_uname_init(void) {
@@ -678,6 +680,8 @@ int susfs_set_uname(struct st_susfs_uname* __user user_info) {
 	}
 	my_uname.version[__NEW_UTS_LEN] = '\0';
 	spin_unlock_irqrestore(&susfs_uname_spin_lock, flags);
+	/* Enable strictly after unlocking because jump-label updates may sleep. */
+	static_branch_enable(&susfs_uname_spoof_active);
 	SUSFS_LOGI("setting spoofed release: '%s', version: '%s'\n",
 				my_uname.release, my_uname.version);
 	return 0;

@@ -191,4 +191,9 @@ void susfs_init(void);
 int susfs_handle_prctl(int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);
 int susfs_handle_reboot(unsigned int cmd, void __user *arg);
 
+#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
+#include <linux/jump_label.h>
+DECLARE_STATIC_KEY_FALSE(susfs_uname_spoof_active);
+#endif
+
 #endif
